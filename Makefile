@@ -67,13 +67,17 @@ site-test: site
 	node scripts/run-browser-test.mjs tests/pages/login.mjs
 	node scripts/run-browser-test.mjs tests/pages/empty-disk.mjs
 	node scripts/run-browser-test.mjs tests/pages/state-api.mjs
+	node scripts/run-browser-test.mjs tests/pages/two-disks.mjs
+	node scripts/run-browser-test.mjs tests/pages/two-disks-ui.mjs
+	node scripts/run-browser-test.mjs tests/pages/two-disks-remote.mjs
+	node scripts/run-browser-test.mjs tests/pages/two-disks-memory.mjs
 	node scripts/run-browser-test.mjs tests/pages/state-large.mjs
 	node scripts/run-browser-test.mjs tests/pages/state.mjs
 	node scripts/run-browser-test.mjs tests/pages/media.mjs
 	node scripts/run-browser-test.mjs tests/pages/mobile.mjs
 	node scripts/run-browser-test.mjs tests/pages/controls.mjs
 	node scripts/run-browser-test.mjs tests/pages/ux.mjs
-	node --test tests/publication-session.test.mjs tests/feedtorrent-protocol.test.mjs tests/torrent-state-queue.test.mjs tests/startup-prefetch.test.mjs tests/torrent-startup-window.test.mjs tests/publication-replicas.test.mjs tests/publication-seeds.test.mjs
+	node --test tests/two-disks-scheduler.test.mjs tests/publication-session.test.mjs tests/feedtorrent-protocol.test.mjs tests/torrent-state-queue.test.mjs tests/startup-prefetch.test.mjs tests/torrent-startup-window.test.mjs tests/publication-replicas.test.mjs tests/publication-seeds.test.mjs
 	node scripts/run-browser-test.mjs tests/torrent-store.mjs
 	node scripts/run-browser-test.mjs tests/feedtorrent-records.mjs
 	node scripts/run-browser-test.mjs tests/disk-publication.mjs
@@ -98,6 +102,10 @@ agent-test: site
 state-test: site
 	CARGO_TARGET_DIR="$(CURDIR)/build/disk-target" cargo build --manifest-path src/disk/Cargo.toml --locked --release --example compat
 	node scripts/run-browser-test.mjs tests/pages/state-api.mjs
+	node scripts/run-browser-test.mjs tests/pages/two-disks.mjs
+	node scripts/run-browser-test.mjs tests/pages/two-disks-ui.mjs
+	node scripts/run-browser-test.mjs tests/pages/two-disks-remote.mjs
+	node scripts/run-browser-test.mjs tests/pages/two-disks-memory.mjs
 	node scripts/run-browser-test.mjs tests/pages/state-large.mjs
 	node scripts/run-browser-test.mjs tests/pages/state.mjs
 
@@ -124,3 +132,7 @@ publishing-integration-test: site feedtorrent-test-runtime
 
 state-publishing-integration-test: site feedtorrent-test-runtime
 	node tests/browser-components-integration.mjs
+
+.PHONY: two-disks-integration-test
+two-disks-integration-test: site feedtorrent-test-runtime
+	node tests/two-disks-integration.mjs

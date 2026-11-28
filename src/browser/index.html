@@ -57,6 +57,10 @@
                     <button id="disk-stop-seeding" class="btn" type="button" data-variant="secondary">Stop seeding</button>
                 </div>
             </section>
+            <div class="disk-action-row" id="disk-slots" hidden>
+                <label for="disk-slot">Disk</label><select id="disk-slot" class="select"><option value="hda">Disk 1</option><option value="hdb">Disk 2</option></select>
+                <output id="disk-slot-summary" aria-live="polite"></output>
+            </div>
             <div id="disk-menu-bar">
                 <div id="disk-menu-disk" class="dropdown-menu">
                     <button id="disk-menu-trigger" class="btn" type="button" data-variant="ghost" aria-haspopup="menu" aria-controls="disk-menu-items" aria-expanded="false">Disk <span aria-hidden="true">⌄</span></button>
@@ -80,6 +84,8 @@
                             </div>
                             <hr role="separator">
                             <div role="group">
+                                <button id="disk-save-disks" type="button" role="menuitem" data-disk-action="save-disks">Save both disks…</button>
+                                <button id="disk-remove-disk" type="button" role="menuitem" data-disk-action="remove-disk">Remove Disk 2…</button>
                                 <button id="disk-discard" type="button" role="menuitem" data-disk-action="discard">Discard pending writes…</button>
                                 <button id="disk-retry" type="button" role="menuitem" data-disk-action="retry">Retry download</button>
                             </div>

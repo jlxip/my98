@@ -10,6 +10,7 @@ import {confirmAction,hasOpenDialog,restoreDialogFocus} from './ui-dialogs.js';
 export function setupDisk(host) {
     const $ = id => document.getElementById("disk-" + id);
     const session=new DiskSession(host);
+    const diskProgress=new Map();
     let working=false,capturing=false,progressFailed=false,readOnlyAccess=false,seed={active:false};
     const diskMenu=$("menu-disk"),dropdowns=[diskMenu,$("menu-state"),$("menu-tools")];
     for(const menu of dropdowns)menu.querySelector(':scope > button').addEventListener('click',()=>menu.querySelector(':scope > button').focus({preventScroll:true}));
@@ -19,7 +20,7 @@ export function setupDisk(host) {
     $("seeding").insertBefore(publicationLabel,$("seeding").lastElementChild);
     addHelp(publicationLabel,{id:'publication',text:'Copy magnet: copy the link that follows this identity.\nStop seeding: stop sharing the prepared snapshot from this page.'});
     let operationTrigger,confirmationUsed=false;
-    const context = () => [session.client,session.description?.disk_id?.join(','),session.description?.remote?.infoHash,session.description?.remote?.sequence,session.pendingPublication?.sequence];
+    const context = () => [session.client,session.selectedSlot,session.description?.disk_id?.join(','),session.description?.remote?.infoHash,session.description?.remote?.sequence,session.pendingPublication?.sequence];
     async function confirm(title,text,confirmLabel) {
         const before=context();confirmationUsed=true;
         const accepted=await confirmAction({title,message:text,confirmLabel,trigger:operationTrigger});
@@ -71,7 +72,7 @@ export function setupDisk(host) {
         if(working||host.busy()||session.analyzing||!session.pendingPublication)return;
         const restart=manual&&session.usedForVm;
         await run('Opening latest publication…',async()=>{
-            if(manual&&(restart||session.description.dirty_bytes)&&!await confirm('Open latest publication?', 'The current Windows session, RAM and pending disk changes will be discarded.', 'Open latest version'))return;
+            if(manual&&(restart||session.dirtyBytes)&&!await confirm('Open latest publication?', 'The current Windows session, RAM and pending disk changes will be discarded.', 'Open latest version'))return;
             updatingPublication=true;publicationError=undefined;renderPublication();
             try {
                 await session.updatePublication({restart,mode:bootLatest===session.pendingPublication?.sequence?'boot':session.remoteMode,discardChanges:manual,onStart:()=>syncControls(true)});
@@ -100,10 +101,26 @@ export function setupDisk(host) {
         syncControls(host.busy());
     }
     window.addEventListener("beforeunload",event=>{if(seed.active&&!(seed.replicas?.complete>0)){event.preventDefault();event.returnValue="";}});
+    let lastDescription=0,refreshingDescription=false;
     function syncControls(busy) {
         progress.update();
-        const view=diskControls({busy,working,client:session.client,state:session.description,active:session.active,adapter:session.adapter,analyzing:session.analyzing,prepared:session.prepared,capturing,stateAbort:session.stateAbort,quiescent:host.diskQuiescent(),seeding:seed.active});
+        if(session.active&&!working&&!busy&&!refreshingDescription&&performance.now()-lastDescription>1000){
+            const client=session.client;lastDescription=performance.now();refreshingDescription=true;
+            void client.describe().then(value=>{if(client===session.client&&!working&&session.description?.disk_id.join()===value.disk_id.join()){
+                const update=(target,source)=>{for(const field of ['dirty_bytes','dirty_sectors','cache_bytes','revision'])target[field]=source[field];};
+                update(session.description,value);
+                if(session.description.disks&&value.disks){for(const slot of ['hda','hdb'])update(session.description.disks[slot],value.disks[slot]);session.description.total_dirty_bytes=value.total_dirty_bytes;}
+                syncControls(host.busy());}}).catch(()=>{}).finally(()=>{refreshingDescription=false;});
+        }
+        const view=diskControls({busy,working,client:session.client,state:session.description,active:session.active,adapter:session.adapter,analyzing:session.analyzing,prepared:session.prepared,capturing,stateAbort:session.stateAbort,quiescent:host.diskQuiescent(),seeding:seed.active,selectedState:session.selectedDescription,selectedSlot:session.selectedSlot});
         $("workspace").hidden=!view.authenticated;
+        $("slots").hidden=!session.description;
+        $("slot").value=session.selectedSlot;
+        $("publish").textContent=session.description?.disks?.hdb?"Publish disks":"Publish disk";
+        $("slot").disabled=busy||working||session.analyzing;
+        $("slot").querySelector('[value=hdb]').disabled=!!session.description?.readOnly&&!session.description?.disks?.hdb;
+        const selected=session.selectedDescription,loaded=diskProgress.get(session.selectedSlot);
+        $("slot-summary").textContent=selected?`${(selected.size/1048576).toFixed(0)} MiB · ${selected.dirty_bytes} pending bytes`+(loaded?` · ${Math.min(100,Math.floor(100*loaded.completed/loaded.total))}% downloaded`:''):'Empty';
         if(!view.authenticated)$("publication-status").hidden=true;
         $("login").hidden=view.authenticated||readOnlyAccess;
         $("reader").hidden=view.authenticated||!readOnlyAccess;
@@ -160,10 +177,12 @@ export function setupDisk(host) {
     }
     const publicationControls=setupPublicationControls({session,$,host,run,message,syncControls,confirm,sources:async()=>(await publicationOptions()).sources});
     function download(result) {
+        if(!result)return;
         session.prepared=true;
-        host.download(result.blob,`${session.description.disk_id.slice(0,4).map(n=>n.toString(16).padStart(2,"0")).join("")}.my98`);
+        host.download(result.blob,`${session.selectedSlot==='hdb'?'disk2-':''}${session.selectedDescription.disk_id.slice(0,4).map(n=>n.toString(16).padStart(2,"0")).join("")}.my98`);
         message(`Full download prepared (${(result.size/1048576).toFixed(2)} MiB). Check that the file was saved.`);
     }
+    $("slot").onchange=()=>{session.selectedSlot=$("slot").value;syncControls(false);};
     $("auth-switch").onclick=()=>{
         if(working || host.busy() || session.client)return;
         readOnlyAccess=!readOnlyAccess;
@@ -183,6 +202,7 @@ export function setupDisk(host) {
                 message(session.analysisError, true);
                 void session.cancelLoadAnalysis().then(() => syncControls(host.busy())).catch(error => message(error.message, true));
             },onProgress:p=>{
+                if(p.phase==='download'&&p.total>0){diskProgress.set(p.slot||'hda',p);syncControls(host.busy());}
                 if(p.error){progressFailed=true;stateMessage(p.error.message,true);return;}
                 if(progressFailed)return;
                 const label=({encrypt:"Encrypting",hash:"Hashing","encrypt-state":"Encrypting state"})[p.phase];
@@ -222,9 +242,11 @@ export function setupDisk(host) {
             } finally {readKey="";}
         });
     };
+    const confirmReplacement=()=>session.selectedSlot==='hdb'&&session.selectedDescription?confirm('Replace Disk 2?','Close Windows and replace Disk 2? Its pending changes will be lost.','Replace disk'):Promise.resolve(true);
     $("create").onclick=()=>run("Choosing image…",async()=>{
         const [file]=await host.pickFiles();if(!file)return;
-        capturing=true;syncControls(true);const description=await session.createFromImage(file);download(description.download);
+        if(!await confirmReplacement())return;
+        capturing=true;syncControls(true);const description=await session.createFromImage(file);if(description.download)download(description.download);else message("Disk ready. Select Boot to start Windows.");
     });
     $("relay-key").onclick=()=>run("Copying relay public key…",async()=>{
         const publicKey=await session.client.relayPublicKey();
@@ -233,7 +255,7 @@ export function setupDisk(host) {
         message("Relay public key copied.");
     });
     $("empty").onclick=()=>{
-        if(!session.client || session.description || working || host.busy())return;
+        if(!session.client || session.description&&session.selectedSlot==='hda' || working || host.busy())return;
         $("empty-form").hidden=false;$("empty").setAttribute("aria-expanded","true");
     };
     $("empty-cancel").onclick=()=>{
@@ -243,19 +265,21 @@ export function setupDisk(host) {
     for(const [panel,close] of [['empty-form','empty-cancel'],['analysis-options','analyze-cancel']])$(panel).addEventListener('keydown',event=>{if(event.key==='Escape'&&!working&&!host.busy()){event.preventDefault();event.stopPropagation();$(close).click();}});
     $("empty-form").onsubmit=event=>{
         event.preventDefault();
-        if(!session.client || session.description || working || host.busy())return;
+        if(!session.client || session.description&&session.selectedSlot==='hda' || working || host.busy())return;
         const sizeMiB=$("empty-size").valueAsNumber;
         if(!$("empty-form").reportValidity())return;
         if(!Number.isSafeInteger(sizeMiB) || sizeMiB < 1 || sizeMiB > 1048576) {
             message("Enter a whole number from 1 to 1048576 MiB.",true);return;
         }
         run("Creating empty disk…",async()=>{
+            if(!await confirmReplacement())return;
             capturing=true;syncControls(true);
-            const description=await session.createEmpty(sizeMiB*1048576);download(description.download);$("empty-form").reset();
+            const description=await session.createEmpty(sizeMiB*1048576);if(description.download)download(description.download);else message("Disk ready. Select Boot to start Windows.");$("empty-form").reset();$("empty-form").hidden=true;$("empty").setAttribute('aria-expanded','false');
         });
     };
     $("open").onclick=()=>run("Opening encrypted disk…",async()=>{
         const [file]=await host.pickFiles();if(!file)return;
+        if(!await confirmReplacement())return;
         await session.open(file);message("Header authenticated. Disk data will be read and verified on demand.");
     });
     async function boot(analyze = false) {
@@ -326,9 +350,18 @@ export function setupDisk(host) {
     for(const [id,format] of [["download","encrypted"],["download-raw","raw"]])$(id).onclick=()=>run("Preparing disk download…",async()=>{
         capturing=true;syncControls(true);
         const result=await session.exportDisk(format);
-        const id=Array.from(session.description.disk_id.slice(0,4),n=>n.toString(16).padStart(2,"0")).join("");
+        const id=(session.selectedSlot==='hdb'?'disk2-':'')+Array.from(session.selectedDescription.disk_id.slice(0,4),n=>n.toString(16).padStart(2,"0")).join("");
         host.download(result.blob,id+(format==="raw"?".img":".my98"));
         message("Disk download prepared. Check that the file was saved.");
+    });
+    $("remove-disk").onclick=()=>run("Removing Disk 2…",async()=>{
+        if(!await confirm("Remove Disk 2?","Close Windows and remove Disk 2 from this machine? Save its pending changes first.","Remove disk"))return;
+        await session.changeDisk('remove');message("Disk 2 removed. Select Boot to start Windows.");
+    });
+    $("save-disks").onclick=()=>run("Saving both disks…",async()=>{
+        capturing=true;syncControls(true);const result=await session.saveDisk();
+        for(const [slot,value] of Object.entries(result.downloads)){host.download(value.blob,`${slot==='hda'?'disk1':'disk2'}.my98`);}
+        message("Both downloads are prepared. Check that both files were saved; each can be downloaded again.");
     });
     $("stop-seeding").onclick=()=>run("Stopping seed…",async()=>{
         if(!(seed.replicas?.complete>0)&&!await confirm("Stop seeding?","No complete replica has been confirmed. Stopping the seed may make this publication unavailable.","Stop seeding"))return;
@@ -356,7 +389,7 @@ export function setupDisk(host) {
     $("cancel").onclick=()=>{session.cancel();message("Cancellation requested…");};
     $("close").onclick=()=>run("Closing identity…",async()=>{
         if(!await confirm("Close identity?","Pending changes and the prepared download for this session will be lost."+(seed.active&&!(seed.replicas?.complete>0)?" No complete replica has been confirmed; this also stops seeding.":""),"Close identity"))return;
-        publicationControls.close();await session.close();bootLatest=false;$("identity").textContent="";$("analysis-options").hidden=true;
+        diskProgress.clear();publicationControls.close();await session.close();bootLatest=false;$("identity").textContent="";$("analysis-options").hidden=true;
         $("password").value="";$("empty-size").value="1024";
         message("");
     });

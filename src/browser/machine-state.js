@@ -1,4 +1,4 @@
-import {DiskBuffer} from "../../build/disk/web/client.js";
+import {MachineDiskBuffer as DiskBuffer} from "../../build/disk/web/client.js";
 import {DEFAULT_CONFIG,validateConfig} from './machine-config.js';
 export {DEFAULT_CONFIG,validateConfig};
 const check=signal=>{if(signal?.aborted)throw Object.assign(new Error("State operation cancelled"),{code:"CANCELLED"});};
@@ -31,10 +31,10 @@ export async function restoreMachineState({disk,input,current,compatibility,crea
         check(signal);signal?.addEventListener("abort",abort,{once:true});
         prepared=await disk.prepareState(input);check(signal);
         const m=prepared.metadata;
-        if(m.version!==1 || typeof m.running!=="boolean" || m.compatibility!==compatibility)throw new Error("State requires the same emulator and BIOS build");
+        if(![1,2].includes(m.version) || typeof m.running!=="boolean" || m.compatibility!==compatibility)throw new Error("State requires the same emulator and BIOS build");
         const config=validateConfig(m.config);
         view=disk.stateDisk(prepared.token);
-        adapter=new DiskBuffer(view,prepared.size,onDiskError);adapter.snapshotReady=true;
+        adapter=new DiskBuffer(view,prepared.size,onDiskError,prepared.disks?.hdb);adapter.snapshotReady=true;
         candidate=await createMachine(adapter,config);check(signal);
         await candidate.restore_state(prepared.state);check(signal);
         if(!emptyMedia(candidate))throw new Error("Saved state contains removable media");

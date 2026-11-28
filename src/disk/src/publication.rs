@@ -63,6 +63,7 @@ pub(crate) fn component_metadata(
 ) -> Result<Vec<u8>> {
     let name = match kind {
         "disk" => "disk.my98",
+        "disk2" => "disk2.my98",
         "state" => "state.my98state",
         "profile" => "profile.json",
         _ => return Err(operation("Invalid component role".into())),
@@ -112,7 +113,7 @@ pub(crate) fn catalog_metadata(entries: &str, public: &[u8], tracker_json: &str)
     let entries: Vec<Component> =
         serde_json::from_str(entries).map_err(|e| operation(e.to_string()))?;
     let mut kinds = std::collections::BTreeSet::new();
-    if entries.is_empty() || entries.len() > 3 || !entries.iter().any(|e| e.kind == "disk") {
+    if entries.is_empty() || entries.len() > 4 || !entries.iter().any(|e| e.kind == "disk") {
         return Err(operation("Catalog requires a disk".into()));
     }
     let mut builder = FeedBuilder::new("my98");
@@ -121,7 +122,7 @@ pub(crate) fn catalog_metadata(entries: &str, public: &[u8], tracker_json: &str)
         .outer
         .insert(Cow::Borrowed(b"announce-list"), trackers(tracker_json)?);
     for entry in &entries {
-        if !["disk", "state", "profile"].contains(&entry.kind.as_str())
+        if !["disk", "disk2", "state", "profile"].contains(&entry.kind.as_str())
             || !kinds.insert(&entry.kind)
             || entry.metadata.is_empty()
             || entry.metadata.len() > 8 * 1024 * 1024
@@ -311,6 +312,29 @@ mod tests {
             publication_metadata(262145, &hashes[..20], &public, "[\"wss://tracker.test\"]")
                 .is_err()
         );
+    }
+    #[test]
+    fn catalog_supports_two_disks_and_independent_state_profiles() {
+        let e = engine();
+        let public = e.identity().unwrap().public_key().unwrap();
+        let trackers = "[\"wss://tracker.test\"]";
+        let mut components = vec![];
+        for (index, kind) in ["disk", "disk2", "state", "profile"].iter().enumerate() {
+            let hashes = piece_hash(&[index as u8; 100]).unwrap();
+            let metadata = component_metadata(100, &hashes, kind, trackers).unwrap();
+            components.push(serde_json::json!({"kind":kind,"metadata":metadata}));
+        }
+        let result: serde_json::Value = serde_json::from_str(&catalog_metadata(
+            &serde_json::to_string(&components).unwrap(), &public, trackers,
+        ).unwrap()).unwrap();
+        let metadata: Vec<u8> = serde_json::from_value(result["catalogMetadata"].clone()).unwrap();
+        let feed = feedtorrent_bep::bep49::Feed::from_metainfo(&metadata).unwrap();
+        assert_eq!(feed.items().count(), 4);
+        assert!(feed.items().any(|item| item.path() == ["disk2.torrent"]));
+        components.push(components[1].clone());
+        assert!(catalog_metadata(&serde_json::to_string(&components).unwrap(), &public, trackers).is_err());
+        components.retain(|entry| entry["kind"] != "disk");
+        assert!(catalog_metadata(&serde_json::to_string(&components).unwrap(), &public, trackers).is_err());
     }
     #[test]
     fn signed_sequence_is_exact_and_fresh_identity_has_no_disk() {

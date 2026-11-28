@@ -14,6 +14,49 @@ ci = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ci)
 
 
+class CompilerTest(unittest.TestCase):
+    def test_download_and_reuse_verified_tool(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            content = b'pinned compiler fixture'
+            digest = hashlib.sha256(content).hexdigest()
+            with patch.object(ci, 'CLOSURE_SHA256', digest), patch.object(ci.urllib.request, 'urlopen', return_value=io.BytesIO(content)) as download:
+                target = ci.closure_compiler(root)
+                self.assertEqual(target.read_bytes(), content)
+                self.assertEqual(ci.closure_compiler(root), target)
+                download.assert_called_once_with(ci.CLOSURE_URL, timeout=60)
+
+    def test_corrupt_cache_is_replaced_only_by_verified_download(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = root / 'build/ci-tools/closure-compiler-v20210601.jar'
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b'corrupt cache')
+            content = b'pinned compiler fixture'
+            with patch.object(ci, 'CLOSURE_SHA256', hashlib.sha256(content).hexdigest()), patch.object(ci.urllib.request, 'urlopen', return_value=io.BytesIO(content)):
+                self.assertEqual(ci.closure_compiler(root).read_bytes(), content)
+
+    def test_invalid_download_is_rejected_without_cache_or_partial_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch.object(ci.urllib.request, 'urlopen', return_value=io.BytesIO(b'invalid')):
+                with self.assertRaisesRegex(RuntimeError, 'SHA-256 mismatch'):
+                    ci.closure_compiler(root)
+            self.assertEqual(list((root / 'build/ci-tools').iterdir()), [])
+
+    def test_interrupted_download_preserves_cache_and_removes_partial_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = root / 'build/ci-tools/closure-compiler-v20210601.jar'
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b'corrupt cache')
+            with patch.object(ci.urllib.request, 'urlopen', side_effect=OSError('download failed')):
+                with self.assertRaisesRegex(OSError, 'download failed'):
+                    ci.closure_compiler(root)
+            self.assertEqual(target.read_bytes(), b'corrupt cache')
+            self.assertEqual(list(target.parent.iterdir()), [target])
+
+
 class SnapshotTest(unittest.TestCase):
     def test_exact_index_and_pinned_dependency_without_local_artifacts(self):
         with tempfile.TemporaryDirectory() as temporary:

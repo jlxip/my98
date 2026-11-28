@@ -1,4 +1,4 @@
-import {DiskBuffer} from "../../build/disk/web/client.js";
+import {MachineDiskBuffer as DiskBuffer} from "../../build/disk/web/client.js";
 import {compatibility, createMachine} from "./machine-factory.js";
 import {captureMachineState, restoreMachineState, DEFAULT_CONFIG} from "./machine-state.js";
 import { setupDisk } from "./disk-ui.js";
@@ -481,7 +481,7 @@ diskController = setupDisk({
                 await disk.setLoadPrefetch({origin:'restored',scope:'auto'});
             } else {
                 await disk.setLoadPrefetch({origin:'boot',scope:'auto'});await disk.read(0,512);check();
-                const description=await disk.describe();adapter=new DiskBuffer(disk,description.size,onDiskError);
+                const description=await disk.describe();adapter=new DiskBuffer(disk,description.size,onDiskError,description.disks?.hdb);
                 machine=await createMachine(adapter,{...DEFAULT_CONFIG},container,relayOptions());
                 result={machine,adapter,config:{...DEFAULT_CONFIG},running:true,description};
             }

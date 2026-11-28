@@ -49,20 +49,22 @@ class StateReader {
     async end() {if(await this.available())throw invalid("Trailing state bytes");}
     async close(reason) {await this.reader.cancel(reason).catch(()=>{});}
 }
-export async function encodeState(vault, metadata, state, {check,progress}) {
+export async function encodeState(vault, metadata, state, {check,progress,disks,bases}) {
     if(!(state instanceof ArrayBuffer) || !state.byteLength || state.byteLength>LIMIT)throw invalid("Invalid machine state");
-    const overlay=vault.state_overlay();
+    const overlays=disks?Object.fromEntries(Object.entries(disks).map(([slot,disk])=>[slot,disk.state_overlay()])):null;
+    const overlay=overlays?new Uint8Array(Object.values(overlays).reduce((n,b)=>n+b.length,0)):vault.state_overlay();
+    if(overlays){let offset=0;for(const bytes of Object.values(overlays)){overlay.set(bytes,offset);offset+=bytes.length;}metadata={...metadata,version:2,disks:Object.fromEntries(Object.entries(overlays).map(([slot,bytes])=>[slot,{base:bases[slot],overlayLength:bytes.length}]))};}
     let raw;
     try {
         const meta=enc.encode(JSON.stringify({...metadata,stateLength:state.byteLength,overlayLength:overlay.length}));
         if(meta.length>65536)throw invalid("State metadata exceeds the supported size");
         raw=new Blob([u32(meta.length),meta,state,overlay]);
-    } finally {overlay.fill(0);}
+    } finally {overlay.fill(0);if(overlays)for(const bytes of Object.values(overlays))bytes.fill(0);}
     if(raw.size>LIMIT)throw invalid("State exceeds 1 GiB uncompressed");
     check();
     const compressed=await collect(raw.stream().pipeThrough(new CompressionStream("gzip")),LIMIT,check,n=>progress("compress",n,0));
     const base=await vault.state_base();check();
-    const header=enc.encode(JSON.stringify({version:1,base:Array.from(base),nonce:Array.from(crypto.getRandomValues(new Uint8Array(16))),raw:raw.size,packed:compressed.size}));
+    const header=enc.encode(JSON.stringify({version:disks?2:1,base:Array.from(base),nonce:Array.from(crypto.getRandomValues(new Uint8Array(16))),raw:raw.size,packed:compressed.size}));
     const parts=[MAGIC,u32(header.length),header];
     progress("encrypt-state",0,compressed.size);await new Promise(r=>setTimeout(r,0));check();
     for(let offset=0,index=0;offset<compressed.size;offset+=CHUNK,index++) {
@@ -99,7 +101,7 @@ export async function decodeState(vault, input, {check,progress,signal}) {
     const header=await source.read(length);
     const hash=sha256.create().update(prefix).update(header);
     const h=JSON.parse(dec.decode(header));
-    if(h.version!==1||!Number.isSafeInteger(h.raw)||h.raw<4||h.raw>LIMIT||!Number.isSafeInteger(h.packed)||h.packed<1||h.packed>LIMIT)throw invalid("Unsupported state size or version");
+    if(![1,2].includes(h.version)||!Number.isSafeInteger(h.raw)||h.raw<4||h.raw>LIMIT||!Number.isSafeInteger(h.packed)||h.packed<1||h.packed>LIMIT)throw invalid("Unsupported state size or version");
     const base=await vault.state_base();check();
     if(!Array.isArray(h.base)||h.base.length!==base.length||!base.every((v,i)=>v===h.base[i]))throw invalid("State belongs to a different base disk");
     const records=Math.ceil(h.packed/CHUNK);
@@ -143,7 +145,18 @@ export async function decodeState(vault, input, {check,progress,signal}) {
     await raw.into(state);await raw.into(overlay);await raw.end();check();
     if(raw.received!==h.raw || source.received!==expected)throw invalid('Invalid state length');
     const stateSha256=Array.from(hash.digest(),b=>b.toString(16).padStart(2,'0')).join('');
-    complete=true;return {metadata,state:state.buffer,overlay,stateSha256};
+    let overlays;
+    if(h.version===2) {
+        if(metadata.version!==2 || !metadata.disks || Object.keys(metadata.disks).join(',')!=='hda,hdb')throw invalid('Invalid machine disk topology');
+        overlays={};let at=0;
+        for(const slot of ['hda','hdb']) {
+            const length=metadata.disks[slot]?.overlayLength;
+            if(!Number.isSafeInteger(length)||length<0||length>overlay.length-at)throw invalid('Invalid disk overlay length');
+            overlays[slot]=overlay.subarray(at,at+length);at+=length;
+        }
+        if(at!==overlay.length)throw invalid('Trailing disk overlay bytes');
+    }
+    complete=true;return {metadata,state:state.buffer,overlay,overlays,stateSha256};
     } finally {
         signal?.removeEventListener('abort',abort);
         await Promise.all([source.close(),raw?.close()]);

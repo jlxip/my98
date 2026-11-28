@@ -32,7 +32,7 @@ export async function createMachine(diskAdapter, config, container, {disableSpea
         memory_size: config.memory_size,
         vga_memory_size: config.vga_memory_size,
         bios: {buffer:bios}, vga_bios: {buffer:vgaBios},
-        hda, boot_order: 0x312, acpi: false,
+        hda,...(diskAdapter.secondary?{hdb:{disk_adapter:diskAdapter.secondary}}:{}), boot_order: 0x312, acpi: false,
         net_device: {type:"ne2k", mtu:1500}, mac_address_translation: true,
         screen: {container, use_graphical_text:false},
         disable_speaker: disableSpeaker, autostart: false,

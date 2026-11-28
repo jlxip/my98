@@ -1,8 +1,8 @@
 /** BEP44/46 signatures and the my98 profile of standard BEP49 catalogs. */
 const encoder=new TextEncoder(),decoder=new TextDecoder("utf-8",{fatal:true});
 export const PUBLICATION_SALT="my98/publication/v1";
-export const COMPONENT_NAMES=Object.freeze({disk:"disk.my98",state:"state.my98state",profile:"profile.json"});
-const limits={catalog:32*1024*1024,disk:2**40+2**30+198,state:2**30+65536,profile:65536};
+export const COMPONENT_NAMES=Object.freeze({disk:"disk.my98",disk2:"disk2.my98",state:"state.my98state",profile:"profile.json"});
+const limits={catalog:32*1024*1024,disk:2**40+2**30+198,disk2:2**40+2**30+198,state:2**30+65536,profile:65536};
 const error=(code,message)=>Object.assign(new Error(message),{code});
 const invalid=message=>error("INVALID_PUBLICATION",message);
 export const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
@@ -135,7 +135,7 @@ export async function verifyMetadata(input,expected,kind) {
         const fields=value.bep49.value;
         if(fields.archive || fields["archive next"])throw invalid("my98 expects a complete HEAD snapshot");
         const source=fields["bep46 source"]?text(fields["bep46 source"]):null;
-        const wanted=new Set(["disk.torrent","state.torrent","profile.torrent"]);items=[];
+        const wanted=new Set(["disk.torrent","disk2.torrent","state.torrent","profile.torrent"]);items=[];
         for(const f of files) {
             if(f.padding)continue;
             if(f.path.length!==1 || !wanted.delete(f.filename) || !(f.sha1 instanceof Uint8Array) || f.sha1.length!==20 || f.length<1 || f.length>8*1024*1024)throw invalid("Unexpected or invalid my98 catalog item");
@@ -150,7 +150,7 @@ export async function verifyMetadata(input,expected,kind) {
         if(!role || kind!==undefined && kind!==role || f.length<1 || f.length>limits[role] || value.bep49)throw invalid("Invalid torrent component");
         kind=role;filename=f.path.at(-1);size=f.length;payloadOffset=f.offset;
     }
-    return {infoHash:expected,kind,filename,size,totalLength:offset,payloadOffset,pieceLength,pieces:Math.ceil(offset/pieceLength),
+    return {infoHash:expected,kind,filename,size,totalLength:offset,payloadOffset,pieceLength,pieces:Math.ceil(offset/pieceLength),pieceHashes:hashes.slice(),
         ...(items?{items,source:items.source}:{}),metadata:concat(encoder.encode("d4:info"),raw,encoder.encode("e"))};
 }
 export async function verifyCatalogItem(bytes,item) {

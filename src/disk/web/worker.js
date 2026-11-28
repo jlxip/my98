@@ -1,10 +1,13 @@
-import init, {Vault,verify,publication_piece_hash,publication_metadata} from "../pkg/slop86_disk.js";
+import init, {Vault,verify,publication_piece_hash,publication_metadata,publication_catalog} from "../pkg/slop86_disk.js";
 import {BootAnalysis} from "./boot-analysis.js";
 import {encodeState, decodeState} from "./state-format.js";
 import {WorkerProtocol} from "./worker-protocol.js";
 import {TorrentPort} from "./torrent-port.js";
 import {RemotePublication,transportFailure} from "./torrent-remote.js";
-import {hex,PUBLICATION_SALT} from "./torrent-protocol.js";
+import {sha256} from "@noble/hashes/sha2.js";
+import {sha1} from "@noble/hashes/legacy.js";
+import {component} from "./publication-update.js";
+import {hex,metadataInfoHash,PUBLICATION_SALT} from "./torrent-protocol.js";
 import {torrentSources} from "./torrent-sources.js";
 import {PublicationJob} from "./publication-publisher.js";
 import {prepareUpdate} from "./publication-update.js";
@@ -14,7 +17,8 @@ let stateCandidate, stateSerial = 0;
 let remoteCandidate,remoteSerial=0,readCapability;
 async function dropRemoteCandidate() {
     const candidate=remoteCandidate;remoteCandidate=undefined;
-    if(candidate){candidate.vault.free();await remove(candidate.source);}
+    if(candidate?.machineValues){for(const value of candidate.machineValues.values())await disposeSlot(value);}
+    else if(candidate){candidate.vault.free();await remove(candidate.source);}
 }
 const publicationEvent=status=>self.postMessage({type:'publication',...status});
 function dropState() {
@@ -57,6 +61,8 @@ function torrentProgress(session,value) {
     for(const [id,input] of sources) {
         if(input.session!==session)continue;
         input.progress(value);
+        const slot=[...slots].find(([,value])=>value?.current===id)?.[0];
+        if(slot&&value.infoHash===input.publication.disk)self.postMessage({type:'progress',slot,phase:'download',completed:value.coveredBytes||0,total:input.size,readBytes,readCalls});
         if(id===current) {
             const stats=input.stats();networkBytes=stats.received;networkRequests=stats.rangeRequests;
             if(value.error)self.postMessage({type:"progress",phase:"download",error:value.error,
@@ -102,7 +108,7 @@ async function prepareRemote(args,owner,readKey) {
 }
 function progress(phase, completed, total) {
     if(completed === 0 || performance.now() - (progressAt.get(phase)??-Infinity) > 100 || completed === total) {
-        progressAt.set(phase,performance.now()); self.postMessage({type:"progress", phase, completed, total, readBytes, readCalls, networkBytes, networkRequests});
+        progressAt.set(phase,performance.now()); self.postMessage({type:"progress",slot:activeSlot, phase, completed, total, readBytes, readCalls, networkBytes, networkRequests});
     }
 }
 const yieldEvents = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -204,14 +210,14 @@ async function editablePublication(args,{requireBase=true}={}) {
     const publicKey=hex(new Uint8Array(identity.publicKey));
     const remote=await RemotePublication.open(torrentIO,{owner:publicKey,publicKey,sources:args.sources,verifySignature:verify,
         prefetchScope:'none',waitForFinal:true,signal:protocol.signal});
-    if(requireBase&&remote.publication.disk!==base.publication.disk){await remote.close();throw fail('PUBLICATION_CONFLICT','The published disk has changed. Reopen the publication before updating it.');}
+    if(requireBase&&(remote.publication.disk!==base.publication.disk||remote.publication.disk2!==(slots.get('hdb')?.current?sources.get(slots.get('hdb').current)?.publication?.disk:null))){await remote.close();throw fail('PUBLICATION_CONFLICT','The published disk has changed. Reopen the publication before updating it.');}
     return remote;
 }
 async function publicationDetails(args) {
     let remote;
     try {
         remote=await editablePublication(args,{requireBase:args.requireBase!==false});
-        const profiles=args.requireBase===false?[]:await remote.profiles(Math.ceil(describe().size/65536),protocol.signal);
+        const profiles=args.requireBase===false?[]:await remote.profiles(Math.ceil(describe().size/65536),protocol.signal,false,true);
         return {hasState:!!remote.publication.state,hasProfiles:!!remote.publication.profile,profiles,
             diskInfoHash:remote.publication.disk,publicationInfoHash:remote.remote.publicationInfoHash};
     } catch(error) {if(args.requireBase===false&&error.code==='NO_PUBLICATION')return {hasState:false,hasProfiles:false,profiles:[]};throw error;}
@@ -225,7 +231,7 @@ async function publishUpdate(args) {
     try {
         const config=torrentSources(args.sources),publicKey=new Uint8Array(identity.publicKey);
         const snapshot=await prepareUpdate(remote,args,{vault,publicKey,trackers:config.trackers,check,progress,signal:protocol.signal,
-            compatibility:args.compatibility,logicalSize:describe().size,stateHashes});
+            compatibility:args.compatibility,logicalSize:describe().size,stateHashes,machineDisks:activeDisks(),validateBases});
         const previous=publisher;
         const job=new PublicationJob({io:torrentIO,sources:config,publicKey:hex(publicKey),verify,
             sign:(hash,sequence)=>JSON.parse(vault.sign_publication(hash,sequence)),
@@ -279,6 +285,7 @@ async function prepareRemoteState(candidate) {
     try {
         const input=await remote.stateInput(protocol.signal);
         decoded=await decodeState(candidate.vault,input,{check,progress,signal:protocol.signal});
+        if(decoded.metadata.version!==1)throw fail('INVALID_STATE','State disk topology does not match this machine');
         if(decoded.metadata.baseInfoHash!=null&&decoded.metadata.baseInfoHash!==remote.publication.disk)throw fail('INVALID_STATE','State belongs to a different published disk');
         check();remote.check();const next=candidate.vault.fork_state(decoded.overlay);candidate.vault.free();candidate.vault=next;
         void input.validated?.();candidate.origin={kind:'state',sha256:decoded.stateSha256};
@@ -298,7 +305,7 @@ async function commitRemoteUpdate(args) {
     remote.onDiscovery=publicationEvent;oldVault.free();await remove(oldSource).catch(()=>{});
     return describe();
 }
-async function execute(op,a) {
+async function executeSingle(op,a) {
     if(op === "close" && !vault) return null;
     if(vault && !identity && ["unlock", "create", "createEmpty", "open", "openRemote", "save", "exportReadOnlyKey", "saveState"].includes(op)) {
         throw fail("READ_ONLY", "Operation unavailable in read-only mode");
@@ -423,6 +430,7 @@ async function execute(op,a) {
                 input=await remote.stateInput(protocol.signal);
             } else if(a.prefetch!==undefined)throw fail("INVALID_PROFILE","Startup prefetch requires a published state");
             decoded=await decodeState(vault,input,{check,progress,signal:protocol.signal});
+            if(decoded.metadata.version!==1)throw fail('INVALID_STATE','State disk topology does not match this machine');
             const reference=decoded.metadata.baseInfoHash;
             if(reference!==null && reference!==undefined && remote?.remote && reference!==remote.remote.infoHash)
                 throw fail("INVALID_STATE","State belongs to a different published disk");
@@ -523,8 +531,317 @@ async function execute(op,a) {
     default: throw fail("OPERATION_FAILED","Unknown disk operation");
     }
 }
+
+// All Vaults share one serialized Worker and one unlocked identity. Slot switching
+// scopes the existing single-disk engine; machine commits never await between slots.
+let activeSlot='hda';
+const slots=new Map();
+let diskChange,machineCandidate;
+const snapshotSlot=()=>({vault,current,prepared,bootAnalysis,restoredOrigin,freshRestore,stateCandidate});
+function loadSlot(value={}) {
+    ({vault,current,prepared,bootAnalysis,restoredOrigin,freshRestore,stateCandidate}=value);
+}
+function rememberSlot(){slots.set(activeSlot,snapshotSlot());}
+async function inSlot(slot,work) {
+    rememberSlot();const previous=activeSlot;activeSlot=slot;loadSlot(slots.get(slot));
+    try{return await work();}finally{rememberSlot();activeSlot=previous;loadSlot(slots.get(previous));}
+}
+function diskDescription(value) {
+    return {...JSON.parse(value.vault.describe()),...(sources.get(value.current)?.remote?{remote:sources.get(value.current).remote}:{})};
+}
+function machineDescription(values=slots) {
+    rememberSlot();const main=values.get('hda');
+    const result=diskDescription(main);
+    if(values.get('hdb')?.current) {
+        result.disks={hda:{...result},hdb:diskDescription(values.get('hdb'))};
+        result.total_dirty_bytes=result.dirty_bytes+result.disks.hdb.dirty_bytes;
+    }
+    return result;
+}
+function activeDisks(){rememberSlot();return new Map([...slots].filter(([,value])=>value?.current));}
+async function disposeSlot(value) {
+    if(!value)return;value.stateCandidate?.vault.free();value.vault?.free();
+    if(value.current)await remove(value.current).catch(()=>{});
+}
+function replaceSlots(next) {
+    for(const slot of ['hda','hdb'])if(next.has(slot))slots.set(slot,next.get(slot));else slots.delete(slot);
+    loadSlot(slots.get(activeSlot));
+}
+async function clearMachineCandidate() {
+    if(machineCandidate)for(const value of machineCandidate.values.values())value.vault.free();
+    machineCandidate=undefined;
+}
+async function baseReference(value,expected) {
+    const input=sources.get(value.current);
+    if(!input)throw fail('INVALID_STATE','Base disk is unavailable');
+    let pieceLength=expected?.pieceLength||262144,hashes;
+    if(input.remote) {
+        const meta=await input.metadataFor(input.publication.disk,undefined,protocol.signal);
+        if(meta.payloadOffset!==0||meta.size!==meta.totalLength)throw fail('INVALID_STATE','State bases require a single complete encrypted disk');
+        pieceLength=meta.pieceLength;hashes=meta.pieceHashes;
+    } else {
+        if(!Number.isSafeInteger(pieceLength)||pieceLength<16384||pieceLength>128*1024*1024||(pieceLength&(pieceLength-1)))throw fail('INVALID_STATE','Invalid state base piece size');
+        const hash=sha256.create();
+        for(let offset=0;offset<input.size;offset+=pieceLength) {
+            check();const bytes=await input.read(offset,Math.min(pieceLength,input.size-offset),protocol.signal);
+            if(bytes.length!==Math.min(pieceLength,input.size-offset))throw fail('IO_ERROR','Short base disk read');
+            hash.update(sha1(bytes));await yieldEvents();
+        }
+        return {size:input.size,pieceLength,sha256:hex(hash.digest())};
+    }
+    return {size:input.size,pieceLength,sha256:hex(sha256(hashes))};
+}
+async function validateBases(metadata,values) {
+    const expected=metadata.disks;
+    if(metadata.version!==2||!expected||Object.keys(expected).join(',')!==[...values.keys()].join(','))throw fail('INVALID_STATE','State disk topology does not match this machine');
+    for(const [slot,value] of values) {
+        const actual=await baseReference(value,expected[slot].base),wanted=expected[slot].base;
+        if(!wanted||actual.size!==wanted.size||actual.pieceLength!==wanted.pieceLength||actual.sha256!==wanted.sha256)throw fail('INVALID_STATE','State belongs to a different '+slot+' base disk');
+    }
+}
+async function secondRemote(primary,mainVault) {
+    if(!primary.publication.disk2)return;
+    const remote=await primary.diskView('disk2',protocol.signal),id='source:'+(++sourceId);sources.set(id,remote);
+    let candidate;
+    try {
+        if(identity){candidate=mainVault.fresh();await candidate.open(id,remote.size);}
+        else candidate=await Vault.open_read_only(id,remote.size,readCapability);
+        check();return {vault:candidate,current:id};
+    }catch(error){candidate?.free();await remove(id);throw error;}
+}
+async function openMachineRemote(op,a) {
+    for(let attempt=0;attempt<2;attempt++) {
+        try{return await openMachineRemoteOnce(op,a);}
+        catch(error){if(attempt||!error.newerPublication||protocol.signal.aborted)throw error;}
+    }
+}
+async function openMachineRemoteOnce(op,a) {
+    // Authenticate all members before adopting any of them.
+    const owner=op==='openRemoteReadOnly'?hex(a.readKey.subarray(0,32)):hex(new Uint8Array(identity.publicKey));
+    let remote,main,second,id;
+    try {
+        remote=await RemotePublication.open(torrentIO,remoteArguments(a,owner));
+        id='source:'+(++sourceId);sources.set(id,remote);
+        let candidate;
+        if(identity){candidate=vault.fresh();await candidate.open(id,remote.size);}
+        else {candidate=await Vault.open_read_only(id,remote.size,a.readKey);readCapability=a.readKey.slice();}
+        main={vault:candidate,current:id};
+        second=await secondRemote(remote,candidate);
+        await remote.startPrefetch(protocol.signal);check();remote.check();
+        rememberSlot();const previous=new Map(slots),next=new Map([['hda',main],...(second?[['hdb',second]]:[])]);
+        replaceSlots(next);for(const value of previous.values())await disposeSlot(value);
+        return machineDescription();
+    }catch(error){
+        if(remote&&transportFailure(error)&&!protocol.signal.aborted){await remote.lookupSettled.catch(()=>{});if(remote.discoveryError)error=remote.discoveryError;else error.newerPublication=remote.discovery?.sequence&&remote.remote?.sequence&&BigInt(remote.discovery.sequence)>BigInt(remote.remote.sequence);}
+        await disposeSlot(second);if(main)await disposeSlot(main);else if(id)await remove(id);else await remote?.close();throw error;
+    }
+}
+async function prepareDiskChange(a) {
+    if(!identity)throw fail('READ_ONLY','Changing disks requires the owner identity');
+    if(!['hda','hdb'].includes(a.target)||!['open','create','createEmpty','remove'].includes(a.kind))throw fail('OPERATION_FAILED','Invalid disk change');
+    if(a.target==='hdb'&&!slots.get('hda')?.current)throw fail('OPERATION_FAILED','Open Disk 1 first');
+    if(a.kind==='remove'&&a.target!=='hdb')throw fail('OPERATION_FAILED','Disk 1 is required');
+    await discardDiskChange();await clearMachineCandidate();
+    const previous=activeDisks();let value;
+    if(a.kind!=='remove') {
+        const fresh=slots.get('hda').vault.fresh();
+        const temporary='candidate';slots.set(temporary,{vault:fresh});
+        try {await inSlot(temporary,()=>executeSingle(a.kind,a));value=slots.get(temporary);}
+        catch(error){await disposeSlot(slots.get(temporary));throw error;}
+        finally{slots.delete(temporary);}
+    }
+    diskChange={token:++stateSerial,target:a.target,value,parents:previous,revisions:new Map([...previous].map(([slot,value])=>[slot,JSON.parse(value.vault.describe()).revision]))};
+    return {token:diskChange.token,description:value?diskDescription(value):null};
+}
+async function discardDiskChange() {
+    const previous=diskChange;diskChange=undefined;await disposeSlot(previous?.value);
+}
+async function commitDiskChange(token) {
+    if(!diskChange||diskChange.token!==token)throw fail('OPERATION_FAILED','Expired disk change');
+    for(const [slot,value] of diskChange.parents)if(slots.get(slot)?.vault!==value.vault||JSON.parse(value.vault.describe()).revision!==diskChange.revisions.get(slot))throw fail('OPERATION_FAILED','Machine changed during disk preparation');
+    check();const change=diskChange,old=slots.get(change.target);diskChange=undefined;
+    if(change.value)slots.set(change.target,change.value);else slots.delete(change.target);
+    // A topology edit cannot inherit an in-memory state candidate or load trace.
+    for(const value of slots.values()){value.stateCandidate?.vault.free();value.stateCandidate=undefined;value.bootAnalysis=undefined;value.restoredOrigin=undefined;value.freshRestore=false;}
+    loadSlot(slots.get(activeSlot));const root=sources.get(slots.get('hda').current);if(root?.remote)root.remote.following=false;await disposeSlot(old);return machineDescription();
+}
+async function saveMachine() {
+    if(!identity)throw fail('READ_ONLY','Saving requires the owner identity');
+    const originals=activeDisks(),next=new Map(),downloads={};
+    try {
+        for(const [slot,value] of originals) {
+            const candidate=value.vault.snapshot(false);let id;
+            try {
+                const dirty=JSON.parse(candidate.describe()).dirty_bytes;
+                let blob;
+                if(dirty&&await candidate.begin_save())blob=await candidateBlob(candidate,JSON.parse(candidate.describe()).size);
+                else {await verifyCandidate(candidate);blob=sources.get(value.current).blob||await copyCiphertext(sources.get(value.current));}
+                id=source(blob);
+                if(dirty)candidate.accept(id,blob.size);else {const reopened=value.vault.fresh();try{await reopened.open(id,blob.size);}catch(error){reopened.free();throw error;}candidate.free();next.set(slot,{vault:reopened,current:id});}
+                if(!next.has(slot))next.set(slot,{vault:candidate,current:id});
+                downloads[slot]={id:++nextDownload,blob,size:blob.size};next.get(slot).prepared=downloads[slot];
+            }catch(error){if(!next.has(slot))candidate.free();if(id&&!next.has(slot))await remove(id);throw error;}
+        }
+        await yieldEvents();check();replaceSlots(next);
+        for(const value of originals.values())await disposeSlot(value);
+        return {description:machineDescription(),downloads};
+    }catch(error){for(const value of next.values())await disposeSlot(value);throw error;}
+}
+async function saveMachineState(a) {
+    const values=activeDisks(),bases={};
+    if(!values.has('hdb'))return executeSingle('saveState',a);
+    if(!identity)throw fail('READ_ONLY','Saving states requires the owner identity');
+    for(const [slot,value] of values)bases[slot]=await baseReference(value);
+    const disks=Object.fromEntries([...values].map(([slot,value])=>[slot,value.vault]));
+    const blob=await encodeState(vault,a.metadata,a.state,{check,progress,disks,bases});check();return {blob,size:blob.size};
+}
+async function prepareMachineState(a,values=activeDisks(),remoteMode=false) {
+    await clearMachineCandidate();
+    let input=a.input,decoded;
+    const remote=sources.get(values.get('hda').current);
+    try {
+        if(a.published)input=await remote.stateInput(protocol.signal);
+        decoded=await decodeState(values.get('hda').vault,input,{check,progress,signal:protocol.signal});
+        if(!values.has('hdb')&&decoded.metadata.version===1) {
+            decoded.overlay.fill(0);new Uint8Array(decoded.state).fill(0);
+            return executeSingle('prepareState',a);
+        }
+        await validateBases(decoded.metadata,values);
+        const candidates=new Map();
+        try {for(const [slot,value] of values)candidates.set(slot,{...value,vault:value.vault.fork_state(decoded.overlays[slot]),parent:value.vault,revision:JSON.parse(value.vault.describe()).revision});}
+        catch(error){for(const value of candidates.values())value.vault.free();throw error;}
+        const token=++stateSerial,origin={kind:'state',sha256:decoded.stateSha256};
+        if(remoteMode) {
+            for(const [slot,value] of candidates){values.get(slot).vault.free();values.set(slot,{...value,restoredOrigin:origin,freshRestore:true});}
+        }else machineCandidate={token,values:candidates,origin};
+        return {token,metadata:decoded.metadata,state:decoded.state,size:JSON.parse(values.get('hda').vault.describe()).size,
+            disks:Object.fromEntries([...candidates].map(([slot,value])=>[slot,JSON.parse(value.vault.describe())]))};
+    }catch(error){if(decoded?.state)new Uint8Array(decoded.state).fill(0);throw error;}finally{decoded?.overlay.fill(0);}
+}
+function commitMachineState(token) {
+    if(!machineCandidate||machineCandidate.token!==token)throw fail('INVALID_STATE','Expired machine state');
+    for(const [slot,value] of machineCandidate.values)if(slots.get(slot)?.vault!==value.parent||JSON.parse(value.parent.describe()).revision!==value.revision)throw fail('INVALID_STATE','Disk changed during restoration');
+    check();const candidate=machineCandidate;machineCandidate=undefined;
+    const previous=activeDisks();
+    for(const [slot,value] of candidate.values)slots.set(slot,{...value,prepared:undefined,restoredOrigin:candidate.origin,freshRestore:true});
+    loadSlot(slots.get(activeSlot));for(const value of previous.values())value.vault.free();return machineDescription();
+}
+async function publishMachine(a) {
+    if(!identity)throw fail('READ_ONLY','Publishing requires the owner identity');
+    if(publisher?.active)throw fail('OPERATION_FAILED','Stop the current seed before publishing another disk');
+    const config=torrentSources(a.sources),values=activeDisks(),parts=[];
+    if(!values.has('hda'))throw fail('OPERATION_FAILED','Open Disk 1 first');
+    if(a.slot==='hdb'&&!values.has('hdb')&&a.kind==='current')throw fail('OPERATION_FAILED','Disk 2 is empty');
+    for(const [slot,value] of values) {
+        const kind=slot==='hda'?'disk':'disk2',selected=(a.slot||'hda')===slot;
+        if(!JSON.parse(value.vault.describe()).dirty_bytes&&(!selected||!a.kind||a.kind==='current')&&sources.get(value.current)?.remote) {
+            const input=sources.get(value.current),metadata=await input.metadataFor(input.publication.disk,kind,protocol.signal);
+            parts.push({kind,infoHash:metadata.infoHash,metadata:metadata.metainfo||metadata.metadata});
+        }else {
+            const blob=await inSlot(slot,()=>prepareSnapshot({...a,kind:selected?a.kind||'current':'current',format:'encrypted'}));
+            parts.push(await component(blob,kind,config.trackers,{check,progress}));
+        }
+    }
+    if(a.slot==='hdb'&&!values.has('hdb')) {
+        const blob=await prepareSnapshot({...a,format:'encrypted'});
+        parts.push(await component(blob,'disk2',config.trackers,{check,progress}));
+    }
+    const publicKey=new Uint8Array(identity.publicKey),catalog=JSON.parse(publication_catalog(JSON.stringify(parts.map(({kind,metadata})=>({kind,metadata:Array.from(metadata)}))),publicKey,JSON.stringify(config.trackers)));
+    const job=new PublicationJob({io:torrentIO,sources:config,publicKey:hex(publicKey),verify,sign:(hash,sequence)=>JSON.parse(vault.sign_publication(hash,sequence)),onStatus:value=>{if(publisher===job)self.postMessage({type:'publishing',...value});}});
+    job.target=hex(publication_piece_hash(new Uint8Array([...publicKey,...new TextEncoder().encode(PUBLICATION_SALT)])));publisher=job;
+    return job.start({infoHash:catalog.infoHash,parts:[...parts,{kind:'catalog',metadata:new Uint8Array(catalog.catalogMetadata),blob:new Blob([new Uint8Array(catalog.catalogPayload)])}]},protocol.signal);
+}
+
+async function prepareMachineRemoteUpdate(a) {
+    const result=await executeSingle('prepareRemoteUpdate',a);
+    if(!result.token)return result;
+    const candidate=getRemoteCandidate(result.token),remote=sources.get(candidate.source);
+    if(!remote.publication.disk2&&!slots.get('hdb')?.current)return result;
+    try {
+        const second=await secondRemote(remote,candidate.vault);
+        candidate.machineValues=new Map([['hda',{vault:candidate.vault,current:candidate.source}],...(second?[['hdb',second]]:[])]);
+        candidate.machineParents=activeDisks();
+        return {...result,description:machineDescription(candidate.machineValues)};
+    }catch(error){await dropRemoteCandidate();throw error;}
+}
+async function commitMachineRemoteUpdate(a) {
+    const candidate=getRemoteCandidate(a.token),remote=sources.get(candidate.source),latest=await cachedRecord(remote.remote.publicKey,verify);
+    if(!latest||BigInt(latest.sequence)<BigInt(candidate.record.sequence))throw fail('PUBLICATION_UNAVAILABLE','The signed publication could not be confirmed');
+    if(latest.sequence===candidate.record.sequence&&latest.value!==candidate.record.value)throw fail('PUBLICATION_CONFLICT','Conflicting signed publications');
+    if(latest.sequence!==candidate.record.sequence)throw fail('PUBLICATION_CHANGED','A newer publication was discovered during preparation');
+    const originals=activeDisks();
+    for(const [slot,value] of originals) {
+        if(candidate.machineParents.get(slot)?.vault!==value.vault)throw fail('PUBLICATION_CHANGED','Machine changed during publication preparation');
+        if(!a.discardChanges&&JSON.parse(value.vault.describe()).dirty_bytes)throw fail('DIRTY_DISK','Pending writes require confirmation before updating');
+    }
+    check();remote.check();await clearMachineCandidate();
+    replaceSlots(candidate.machineValues);remoteCandidate=undefined;remote.onDiscovery=publicationEvent;
+    for(const value of originals.values())await disposeSlot(value);
+    return machineDescription();
+}
+async function execute(op,args) {
+    const {slot='hda',...a}=args;
+    if(!['hda','hdb'].includes(slot))throw fail('OPERATION_FAILED','Invalid disk slot');
+    rememberSlot();
+    if(vault&&!identity&&['unlock','create','createEmpty','open','openRemote','save','exportReadOnlyKey','saveState'].includes(op))throw fail('READ_ONLY','Operation unavailable in read-only mode');
+    if(op==='prepareRemoteUpdate')return prepareMachineRemoteUpdate(a);
+    if(op.startsWith('remoteUpdate')&&remoteCandidate?.machineValues) {
+        const candidate=getRemoteCandidate(a.token),value=candidate.machineValues.get(slot);
+        if(!value)throw fail('INVALID_PUBLICATION','Disk is absent in the new publication');
+        if(op==='remoteUpdateRead')return value.vault.read(a.offset,a.length);
+        if(op==='remoteUpdateDescribe')return slot==='hda'?machineDescription(candidate.machineValues):diskDescription(value);
+        if(op==='remoteUpdateState') {
+            if(candidate.machineValues.has('hdb')) {
+                const result=await prepareMachineState({published:true},candidate.machineValues,true);
+                candidate.vault=candidate.machineValues.get('hda').vault;
+                return result;
+            }
+            const result=await prepareRemoteState(candidate);candidate.machineValues.get('hda').vault=candidate.vault;return result;
+        }
+        if(op==='remoteUpdatePrefetch') {
+            for(const value of candidate.machineValues.values())await sources.get(value.current)?.setLoadPrefetch(a.origin==='boot'?{kind:'boot'}:value.restoredOrigin||candidate.origin,a.scope,{size:JSON.parse(value.vault.describe()).size,signal:protocol.signal});
+            return null;
+        }
+    }
+    if(op==='commitRemoteUpdate'&&remoteCandidate?.machineValues)return commitMachineRemoteUpdate(a);
+    if(op==='prepareDisk')return prepareDiskChange(a);
+    if(op==='commitDisk')return commitDiskChange(a.token);
+    if(op==='discardDisk'){if(diskChange?.token===a.token)await discardDiskChange();return null;}
+    if(op==='saveMachine')return saveMachine();
+    if(op==='saveState')return saveMachineState(a);
+    if(op==='prepareState'&&slots.get('hdb')?.current)return prepareMachineState(a);
+    if(op==='candidateRead'&&machineCandidate?.token===a.token)return machineCandidate.values.get(slot).vault.read(a.offset,a.length);
+    if(op==='commitState'&&machineCandidate?.token===a.token)return commitMachineState(a.token);
+    if(op==='discardState'&&machineCandidate?.token===a.token){await clearMachineCandidate();return null;}
+    if(op==='publishDisk'&&(slots.get('hdb')?.current||slot==='hdb'))return publishMachine({...a,slot});
+    if(op==='describe'&&slot==='hda'&&slots.get('hdb')?.current)return machineDescription();
+    if(['openRemote','openRemoteReadOnly'].includes(op)) {
+        if(op==='openRemoteReadOnly'&&vault)throw fail('OPERATION_FAILED','Close the current identity first');
+        if(op==='openRemoteReadOnly'&&(!(a.readKey instanceof Uint8Array)||a.readKey.length!==64))throw fail('INVALID_READ_KEY','Invalid read key');
+        return openMachineRemote(op,a);
+    }
+    if(op==='close') {
+        await clearMachineCandidate();await discardDiskChange();
+        const second=slots.get('hdb');slots.delete('hdb');await disposeSlot(second);
+        const result=await executeSingle(op,a);rememberSlot();return result;
+    }
+    if(['startLoadAnalysis','finishLoadAnalysis','cancelLoadAnalysis','setLoadPrefetch','resumePrefetch'].includes(op)&&slot==='hda'&&slots.get('hdb')?.current) {
+        const results=[];
+        for(const target of ['hda','hdb']) {
+            const value=slots.get(target),remote=!!sources.get(value.current)?.remote;
+            if(op==='startLoadAnalysis'&&!remote||op==='finishLoadAnalysis'&&!value.bootAnalysis){results.push([]);continue;}
+            results.push(await inSlot(target,()=>executeSingle(op,a)));
+        }
+        if(op==='finishLoadAnalysis')return results.flatMap((profiles,i)=>profiles.map(p=>({...p,version:3,slot:i?'hdb':'hda'})));
+        return results[0];
+    }
+    if(slot==='hdb'&&!slots.get('hdb')?.current)throw fail('OPERATION_FAILED','Disk 2 is empty');
+    const result=await inSlot(slot,()=>executeSingle(op,a));
+    return result;
+}
+
 protocol=new WorkerProtocol({ready,getInitError:()=>initError,execute,
-    onCancel:()=>sources.get(current)?.cancel?.(),onCancelled:()=>vault?.cancel(),
+    onCancel:()=>{for(const input of sources.values())input.cancel?.();},onCancelled:()=>{vault?.cancel();for(const value of slots.values())if(value?.vault!==vault)value?.vault?.cancel();},
     onRequest:()=>progressAt.clear()});
 self.onmessage=({data})=>{
     if(data.op==="torrentPort") {

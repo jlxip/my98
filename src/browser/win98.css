@@ -20,6 +20,10 @@ body { margin: 0; }
 #welcome.authenticated #disk-panel { width: min(100%, 64rem); }
 #disk-workspace .btn { margin: .25rem; max-width: 100%; height: auto; min-height: 36px; white-space: normal; }
 #disk-workspace .disk-action-row { display: flex; flex-wrap: wrap; }
+#disk-slots { align-items: center; gap: 10px; margin: 8px 0; }
+#disk-slots label { margin: 0; }
+#disk-slot { width: auto; min-width: 90px; }
+#disk-slot-summary { min-width: 0; overflow-wrap: anywhere; color: var(--muted-foreground); }
 #disk-primary-actions { gap: 8px; margin-bottom: 12px; }
 #disk-menu-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; position: relative; }
 .disk-text-action { min-height: 44px; padding: 8px; border: 0; background: transparent; color: var(--muted-foreground); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }

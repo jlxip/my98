@@ -1,10 +1,37 @@
 #!/usr/bin/env python3
 """Build/test the index in isolation; only explicit tool/download caches are shared."""
+import hashlib
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import urllib.request
+
+
+CLOSURE_SHA256 = '64f161c65a3dba42c9a4f5a79db335ac0e757fcba486cd7928205ac4c258ef08'
+CLOSURE_URL = ('https://repo.maven.apache.org/maven2/com/google/javascript/'
+               'closure-compiler/v20210601/closure-compiler-v20210601.jar')
+
+
+def closure_compiler(root):
+    # Share only the pinned compiler, never generated emulator/site outputs.
+    target = root / 'build/ci-tools/closure-compiler-v20210601.jar'
+    if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == CLOSURE_SHA256:
+        return target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as temporary:
+        partial = Path(temporary.name)
+        try:
+            with urllib.request.urlopen(CLOSURE_URL, timeout=60) as response:
+                shutil.copyfileobj(response, temporary)
+            temporary.close()
+            if hashlib.sha256(partial.read_bytes()).hexdigest() != CLOSURE_SHA256:
+                raise RuntimeError('Closure Compiler v20210601 SHA-256 mismatch')
+            partial.replace(target)
+        finally:
+            partial.unlink(missing_ok=True)
+    return target
 
 
 def git(root, *args):
@@ -58,7 +85,12 @@ def main():
         def run(*args):
             print('Clean CI: ' + ' '.join(args), flush=True)
             log.write('$ ' + ' '.join(args) + '\n'); log.flush()
-            subprocess.run(args, cwd=source, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+            try:
+                subprocess.run(args, cwd=source, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+            except subprocess.CalledProcessError:
+                log.flush()
+                print((result / 'run.log').read_text(errors='replace')[-16000:], flush=True)
+                raise
 
         try:
             assert not (source / 'build').exists() and not (source / 'node_modules').exists()
@@ -66,7 +98,8 @@ def main():
             run('cargo', 'install', 'wasm-bindgen-cli', '--version', '0.2.100', '--locked', '--root', 'build/crypto-tools')
             run('npm', 'ci')
             run('npx', 'playwright', 'install', *(['--with-deps'] if os.environ.get('GITHUB_ACTIONS') == 'true' else []), 'chromium', 'firefox', 'webkit')
-            run('make', 'site-test', 'agent-test')
+            compiler = closure_compiler(root)
+            run('make', f'CLOSURE={compiler}', 'site-test', 'agent-test')
             shutil.copytree(source / 'build/site', result / 'site')
             print('Clean CI: PASS', flush=True)
         finally:

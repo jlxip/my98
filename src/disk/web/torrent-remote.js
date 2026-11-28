@@ -82,7 +82,7 @@ export class RemotePublication {
             await io.call("create",{session:remote.session,sources:config},signal);
             const root=await remote.torrent(descriptorInfoHash,"catalog",signal);
             verifyCatalogSource(root.source,owner);
-            remote.publication={disk:null,state:null,profile:null};
+            remote.publication={disk:null,disk2:null,state:null,profile:null};
             for(const item of root.items) {
                 const parts=[];
                 for(let offset=0;offset<item.length;offset+=1024*1024)
@@ -111,6 +111,7 @@ export class RemotePublication {
     constructor(io,sources) {
         this.io=io;this.sources=sources;this.session="torrent:"+(++serial);
         this.metadata=new Map();this.opened=new Set();this.network=new Map();
+        this.references=1;this.diskViews=new Map([["disk",this]]);this.demands=0;
         this.scope="disk";this.trace=[];this.rangeRequests=0;this.closed=false;
         this.startupJobs=new Map();this.startupSerial=0;this.readAbort=new AbortController();
     }
@@ -159,7 +160,33 @@ export class RemotePublication {
             this.check();return bytes;
         }finally{for(const input of signals)input.removeEventListener("abort",abort);}
     }
-    read(offset,length,signal) {return this.bytes(this.publication.disk,offset,length,signal);}
+    async read(offset,length,signal) {
+        const root=this.owner||this;if(root.diskViews.size===1)return this.bytes(this.publication.disk,offset,length,signal);root.demands++;
+        try {await root.refreshBackground();return await this.bytes(this.publication.disk,offset,length,signal);}
+        finally {root.demands--;void root.refreshBackground().catch(error=>root.invalidate(error));}
+    }
+    async diskView(kind,signal) {
+        const meta=await this.torrent(this.publication[kind],kind,signal),view=Object.create(this);
+        view.owner=this;view.released=false;this.references++;view.slot='hdb';
+        view.publication={...this.publication,disk:this.publication[kind]};
+        view.remote={...this.remote,infoHash:meta.infoHash};view.size=meta.size;
+        view.profileCache=undefined;view.startupJobs=new Map();view.scope=this.scope;
+        this.diskViews.set(kind,view);return view;
+    }
+    async refreshBackground() {
+        const root=this.owner||this;
+        if(root!==this)return root.refreshBackground();
+        if(root.backgroundFlight){root.backgroundAgain=true;return root.backgroundFlight;}
+        root.backgroundFlight=(async()=>{
+            do {
+                root.backgroundAgain=false;
+                const views=[...root.diskViews.values()].filter(v=>!v.released);
+                const selected=root.demands?undefined:views.find(v=>v.scope==='disk'&&!root.network.get(v.publication.disk)?.complete);
+                for(const view of views)await root.io.call('background',{session:root.session,infoHash:view.publication.disk,enabled:view===selected});
+            }while(root.backgroundAgain&&!root.closed);
+        })().finally(()=>{root.backgroundFlight=undefined;});
+        return root.backgroundFlight;
+    }
     noteDemand() {}
     traceEvent(type,value) {
         this.trace.push({type,...value});
@@ -168,6 +195,7 @@ export class RemotePublication {
     progress(value) {
         if(value?.infoHash)this.network.set(value.infoHash,value);
         this.startupJob?.progress(value);
+        const root=this.owner||this;if(value.complete&&root.diskViews.size>1)void root.refreshBackground().catch(error=>root.invalidate(error));
     }
     startStartupPrefetch(value,{size,signal,onProgress}={}) {
         const options=startupPrefetchOptions(value);
@@ -215,19 +243,21 @@ export class RemotePublication {
         return {infoHash:this.publication?.disk,received:[...this.network.values()].reduce((n,value)=>n+(value.received||0),0),
             rangeRequests:this.rangeRequests,coveredBytes:disk?.coveredBytes||0,totalBytes:this.size,downloaded:disk?.downloaded||0,complete:!!disk?.complete,scope:this.scope};
     }
-    async profiles(units,signal,startup=false) {
+    async profiles(units,signal,startup=false,all=false) {
         const hash=this.publication.profile;
         if(!hash)return [];
-        if(this.profileCache?.units===units)return this.profileCache.value;
+        if(this.profileCache?.units===units)return all?this.profileCache.value:this.profileCache.value.filter(p=>(p.slot||"hda")===(this.slot||"hda"));
         const meta=await this.torrent(hash,"profile",signal,startup);
         const bytes=await this.bytes(hash,0,meta.size,signal);
         let value;
         try{value=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));}
         catch{throw fail("INVALID_PROFILE","Invalid published load profiles");}
-        value=validateLoadProfiles(value,this.publication.disk,units);
+        const root=this.owner||this,bases={};
+        for(const [role,hash] of Object.entries({hda:root.publication.disk,hdb:root.publication.disk2}))if(hash){const m=root.metadata.get(hash);bases[role]={infoHash:hash,units:Math.ceil((m.size-198)/(65536+62))};}
+        value=validateLoadProfiles(value,this.publication.disk,units,bases);
         if(!this.publication.state && value.some(profile=>profile.origin.kind==="state"))
             throw fail("INVALID_PROFILE","State load profile has no published state");
-        this.profileCache={units,value};return value;
+        this.profileCache={units,value};return all?value:value.filter(p=>(p.slot||"hda")===(this.slot||"hda"));
     }
     async setLoadPrefetch(origin,scope,{size,signal}={}) {
         if(!["none","profile","disk","auto"].includes(scope))throw fail("INVALID_PROFILE","Invalid load prefetch scope");
@@ -235,7 +265,7 @@ export class RemotePublication {
         this.scope=scope;this.origin=origin;this.logicalSize=size;
         await this.io.call("background",{session:this.session,infoHash:this.publication.disk,enabled:false},signal);
         await this.io.call("stopPrefetch",{session:this.session,infoHash:this.publication.disk},signal);
-        if(scope==="none")return;
+        if(scope==="none"){await this.refreshBackground();return;}
         if(scope==="auto") {
             try {
                 const profiles=await this.profiles(Math.ceil(size/65536),signal);
@@ -256,11 +286,11 @@ export class RemotePublication {
             });
             await this.io.call("prefetch",{session:this.session,infoHash:this.publication.disk,ranges},signal);
         }
-        if(scope==="disk")await this.io.call("background",{session:this.session,infoHash:this.publication.disk,enabled:true},signal);
+        await this.refreshBackground();
     }
     startPrefetch(signal) {
         if(this.scope==="profile")return this.setLoadPrefetch(this.origin,this.scope,{size:this.logicalSize,signal});
-        return this.io.call("background",{session:this.session,infoHash:this.publication.disk,enabled:this.scope!=="none"},signal);
+        return this.refreshBackground();
     }
     cancel() {
         for(const job of this.startupJobs.values())job.cancel();
@@ -269,7 +299,7 @@ export class RemotePublication {
     async clearCache() {
         this.discardStartupPrefetch(this.startupJob?.id);
         await this.io.call("clear",{session:this.session});this.opened.clear();this.network.clear();
-        await this.torrent(this.publication.disk,"disk");
+        await this.torrent(this.publication.disk,this.slot==='hdb'?"disk2":"disk");
         this.scope="none";
     }
     async stateInput(signal) {
@@ -319,6 +349,11 @@ export class RemotePublication {
     }
 
     async close() {
+        if(this.released)return;this.released=true;
+        const root=this.owner||this;if(--root.references>0)return;
+        return root.closeTransport();
+    }
+    async closeTransport() {
         if(this.closed)return;
         this.closed=true;this.unwatch?.();this.abortLookup?.();this.readAbort.abort(fail("CANCELLED","Publication closed"));this.cancel();
         try{await this.io.call("close",{session:this.session});}catch{}

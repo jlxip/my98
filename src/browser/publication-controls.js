@@ -48,7 +48,7 @@ export function setupPublicationControls({session,$,host,run,message,syncControl
         try {
             if(file.size>65536)throw Error('Load profiles exceed 64 KiB.');
             const value=JSON.parse(await file.text());
-            if(!Array.isArray(value)||!value.length||value.length>2||value.some(p=>!['boot','state'].includes(p?.origin?.kind))||new Set(value.map(p=>p.origin.kind)).size!==value.length)throw Error('Choose a load profiles JSON array.');
+            if(!Array.isArray(value)||!value.length||value.length>4||value.some(p=>!['boot','state'].includes(p?.origin?.kind))||new Set(value.map(p=>(p.slot||"hda")+":"+p.origin.kind)).size!==value.length)throw Error('Choose a load profiles JSON array.');
             imported=value;
             for(const p of imported){const select=$('profile-'+p.origin.kind);select.querySelector('[value=file]').disabled=false;select.value='file';}
             note('Profiles imported.');
@@ -61,9 +61,9 @@ export function setupPublicationControls({session,$,host,run,message,syncControl
             const action=$('profile-'+kind).value;
             if(action==='remove')remove.push(kind);
             if(action==='generated'||action==='file') {
-                const profile=(action==='generated'?session.loadProfiles:imported).find(p=>p.origin.kind===kind);
-                if(!profile){note('Select an available profile for '+kind+'.',true);return;}
-                profiles.push(profile);
+                const matching=(action==='generated'?session.loadProfiles:imported).filter(p=>p.origin.kind===kind);
+                if(!matching.length){note('Select an available profile for '+kind+'.',true);return;}
+                profiles.push(...matching);
             }
         }
         if(!profiles.length&&!remove.length){note('Choose a profile to publish or remove.');return;}

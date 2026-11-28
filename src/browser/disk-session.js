@@ -2,6 +2,7 @@
 export class DiskSession {
     constructor(host) {
         this.host=host;
+        this.selectedSlot='hda';
         this.client=undefined;
         this.description=undefined;
         this.adapter=undefined;
@@ -35,7 +36,7 @@ export class DiskSession {
     get automaticUpdate() {
         const pending=this.pendingPublication;
         return !!pending && !this.analyzing && this.failedUpdate!==pending.sequence &&
-            (pending.infoHash===this.description.remote.publicationInfoHash || !this.usedForVm&&!this.description.dirty_bytes);
+            (pending.infoHash===this.description.remote.publicationInfoHash || !this.usedForVm&&!this.dirtyBytes);
     }
     async updatePublication({restart=false,mode=this.remoteMode,discardChanges=false,onStart}={}) {
         const client=this.client;
@@ -75,7 +76,7 @@ export class DiskSession {
     }
     async unlock(username, password, machine, events) {
         const module=await import('../../build/disk/web/client.js');
-        this.BufferClass=module.DiskBuffer;
+        this.BufferClass=module.MachineDiskBuffer;
         const candidate=await module.Slop86Disk.create(this.publicationEvents(events));
         try {
             const identity=await candidate.unlock(username,password,machine);
@@ -86,19 +87,35 @@ export class DiskSession {
             throw error;
         }
     }
+    get selectedDescription(){return this.selectedSlot==='hda'?this.description:this.description?.disks?.hdb;}
+    get selectedClient(){return this.client.slot(this.selectedSlot);}
+    get dirtyBytes(){return this.description?.total_dirty_bytes??this.description?.dirty_bytes??0;}
+    async changeDisk(kind,options={}) {
+        await this.stopForExport();
+        const candidate=await this.client.prepareDisk({target:this.selectedSlot,kind,...options});
+        try {
+            const description=await this.client.commitDisk(candidate.token);
+            if(this.active){this.adapter?.dispose();this.adapter=undefined;await this.host.close();}
+            this.description=description;this.active=false;this.prepared=false;this.loadProfiles=[];this.usedForVm=false;
+            return this.selectedDescription;
+        }finally{await this.client.discardDisk(candidate.token);}
+    }
     async createFromImage(file) {
         this.publication=undefined;
+        if(this.selectedSlot==='hdb'||this.description)return this.changeDisk('create',{file});
         this.description=await this.client.createFromImage(file);
         return this.description;
     }
     async createEmpty(sizeBytes) {
         this.publication=undefined;
+        if(this.selectedSlot==='hdb'||this.description)return this.changeDisk('createEmpty',{sizeBytes});
         this.description=await this.client.createEmpty(sizeBytes);
         return this.description;
     }
     async open(file) {
         this.publication=undefined;
         this.loadProfiles=[];
+        if(this.selectedSlot==='hdb'||this.description)return this.changeDisk('open',{file});
         this.description=await this.client.open(file);
         this.prepared=false;
         return this.description;
@@ -111,7 +128,7 @@ export class DiskSession {
     }
     async openRemoteReadOnly(options,events) {
         const module=await import('../../build/disk/web/client.js');
-        this.BufferClass=module.DiskBuffer;
+        this.BufferClass=module.MachineDiskBuffer;
         const candidate=await module.Slop86Disk.create(this.publicationEvents(events));
         try {
             this.description=await candidate.openRemoteReadOnly(options);
@@ -121,7 +138,7 @@ export class DiskSession {
     }
     async boot({analyze=false,onDiskError}={}) {
         this.usedForVm=true;this.remoteMode='boot';
-        if(this.description.size%512)throw new Error('The image is preserved exactly, but its length does not allow booting it as an HDD.');
+        if(this.description.size%512||this.description.disks?.hdb?.size%512)throw new Error('The image is preserved exactly, but its length does not allow booting it as an HDD.');
         try {
             if(analyze) {
                 await this.client.startLoadAnalysis({origin:'boot'});
@@ -131,7 +148,7 @@ export class DiskSession {
             await this.client.setLoadPrefetch({origin:'boot',scope:analyze?'disk':'auto'});
             await this.client.read(0,512);
             this.adapter?.dispose();
-            this.adapter=new this.BufferClass(this.client,this.description.size,onDiskError);
+            this.adapter=new this.BufferClass(this.client,this.description.size,onDiskError,this.description.disks?.hdb);
             await this.host.boot(this.adapter,'Encrypted disk',{autoFullscreen:!analyze});
             this.active=true;
         } catch(error) {
@@ -178,30 +195,30 @@ export class DiskSession {
         await this.host.stopForExport();
         await this.adapter?.drain();
     }
-    async publishDisk(options) {await this.stopForExport();return this.client.publishDisk(options);}
-    async exportDisk(format) {await this.stopForExport();return this.client.exportDisk(format);}
+    async publishDisk(options) {await this.stopForExport();return this.client.publishDisk({...options,slot:this.selectedSlot});}
+    async exportDisk(format) {await this.stopForExport();return this.selectedClient.exportDisk(format);}
     async saveDisk() {
-        await this.host.stop();
-        this.description=await this.client.save();
-        return this.description;
+        await this.stopForExport();
+        const result=await this.client.saveMachine();this.description=result.description;this.prepared=true;
+        return result;
     }
     async downloadCurrent() {
         await this.host.stop();
-        return this.client.downloadCurrent();
+        return this.selectedClient.downloadCurrent();
     }
     async verifyImage() {
         await this.host.stop();
-        return this.client.verifyImage();
+        return this.selectedClient.verifyImage();
     }
     async clearCaches() {
         await this.host.stop();
         await this.client.clearCaches();
     }
-    retryDownload() {return this.client.retryDownload();}
+    retryDownload() {return this.selectedClient.retryDownload();}
     async finishLoadAnalysis() {
         const profile=await this.client.finishLoadAnalysis();
         this.analyzing=false;
-        for(const value of profile)this.loadProfiles=[...this.loadProfiles.filter(p=>p.origin?.kind!==value.origin?.kind),value];
+        for(const value of profile)this.loadProfiles=[...this.loadProfiles.filter(p=>p.origin?.kind!==value.origin?.kind||(p.slot||'hda')!==(value.slot||'hda')),value];
         return profile;
     }
     async cancelLoadAnalysis() {
@@ -220,7 +237,7 @@ export class DiskSession {
             await this.host.close();
             this.active=false;
         }
-        this.description=await this.client.discardWrites();
+        await this.selectedClient.discardWrites();this.description=await this.client.describe();
         return this.description;
     }
     async close() {
@@ -233,7 +250,7 @@ export class DiskSession {
         this.active=false;
         await this.client.close();
         this.client=this.description=this.publication=undefined;
-        this.usedForVm=false;this.remoteMode='boot';this.failedUpdate=undefined;
+        this.usedForVm=false;this.remoteMode='boot';this.failedUpdate=undefined;this.selectedSlot='hda';
         this.prepared=this.analyzing=false;
         this.analysisError=undefined;
     }

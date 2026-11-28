@@ -86,6 +86,17 @@ export class Slop86Disk {
         const bytes = new TextEncoder().encode(password);
         return this.call("unlock", {username,password:bytes,machine}, [bytes.buffer]);
     }
+    slot(slot) {
+        if(!['hda','hdb'].includes(slot))throw new TypeError('Invalid disk slot');
+        if(slot==='hda')return this;
+        const parent=this,view=Object.create(this);
+        view.call=(op,args={},transfer=[])=>parent.call(op,{...args,slot},transfer);
+        return view;
+    }
+    prepareDisk(options) {return this.call('prepareDisk',options);}
+    commitDisk(token) {return this.call('commitDisk',{token});}
+    discardDisk(token) {return this.call('discardDisk',{token});}
+    saveMachine() {return this.call('saveMachine');}
     createFromImage(file) {return this.call("create", {file});}
     relayPublicKey() {return this.call("relayPublicKey");}
     signRelayChallenge(challenge) {return this.call("signRelayChallenge", challenge);}
@@ -113,17 +124,17 @@ export class Slop86Disk {
     prepareRemoteUpdate(options={}) {return this.call('prepareRemoteUpdate',options);}
     commitRemoteUpdate(token,{discardChanges=false}={}) {return this.call('commitRemoteUpdate',{token,discardChanges});}
     discardRemoteUpdate(token) {return this.call('discardRemoteUpdate',{token});}
-    remoteUpdateDisk(token) {
+    remoteUpdateDisk(token,slot="hda") {
         const parent=this,view={committed:false,
-            read(offset,length){return view.committed?parent.read(offset,length):parent.call('remoteUpdateRead',{token,offset,length});},
-            write(offset,bytes){if(!view.committed)throw Error('Publication candidate is stopped');return parent.write(offset,bytes);},
-            describe(){return view.committed?parent.describe():parent.call('remoteUpdateDescribe',{token});},
-            prepareState(input){if(input?.publication!==true)throw Error('Choose the published state');return parent.call('remoteUpdateState',{token});},
-            stateDisk(){return {read:(offset,length)=>view.read(offset,length),write:(offset,bytes)=>view.write(offset,bytes)};},
-            commitState(){return parent.call('remoteUpdateDescribe',{token});},discardState(){return Promise.resolve();},
-            setLoadPrefetch(options){return view.committed?parent.setLoadPrefetch(options):parent.call('remoteUpdatePrefetch',{token,...options});},
+            read(offset,length){return view.committed?parent.slot(slot).read(offset,length):parent.call('remoteUpdateRead',{token,slot,offset,length});},
+            write(offset,bytes){if(!view.committed)throw Error('Publication candidate is stopped');return parent.slot(slot).write(offset,bytes);},
+            describe(){return view.committed?parent.describe():parent.call('remoteUpdateDescribe',{token,slot});},
+            prepareState(input){if(input?.publication!==true)throw Error('Choose the published state');return parent.call('remoteUpdateState',{token,slot});},
+            stateDisk(){return {read:(offset,length)=>view.read(offset,length),write:(offset,bytes)=>view.write(offset,bytes),slot:target=>view.slot(target).stateDisk()};},
+            commitState(){return parent.call('remoteUpdateDescribe',{token,slot});},discardState(){return Promise.resolve();},
+            setLoadPrefetch(options){return view.committed?parent.setLoadPrefetch(options):parent.call('remoteUpdatePrefetch',{token,slot,...options});},
             cancel(){parent.cancelRemoteUpdate();},
-        };return view;
+        };view.slot=target=>{const child=parent.remoteUpdateDisk(token,target);Object.defineProperty(child,'committed',{get:()=>view.committed});return child;};return view;
     }
     describe() {return this.call("describe");}
     read(offset,length) {return this.call("read", {offset,length});}
@@ -133,12 +144,14 @@ export class Slop86Disk {
     waitLoadPrefetch(id) {return this.call("waitLoadPrefetch",{id});}
     commitState(token) {return this.call("commitState",{token});}
     discardState(token) {return this.call("discardState",{token});}
-    stateDisk(token) {
+    stateDisk(token,slot="hda") {
         const parent=this;
-        return {committed:false,
-            read(offset,length) {return this.committed ? parent.read(offset,length) : parent.call("candidateRead",{token,offset,length});},
-            write(offset,data) {if(!this.committed)throw new Error("State candidate is stopped");return parent.write(offset,data);},
+        const view={committed:false,
+            read(offset,length) {return this.committed ? parent.slot(slot).read(offset,length) : parent.call("candidateRead",{token,slot,offset,length});},
+            write(offset,data) {if(!this.committed)throw new Error("State candidate is stopped");return parent.slot(slot).write(offset,data);},
         };
+        view.slot=target=>{const child=parent.stateDisk(token,target);Object.defineProperty(child,'committed',{get:()=>view.committed});return child;};
+        return view;
     }
     exportDisk(format="encrypted") {return this.call("exportDisk",{format});}
     publishDisk(options={}) {return this.call("publishDisk",options);}
@@ -247,4 +260,19 @@ export class DiskBuffer {
         if(!this.snapshotReady || !Array.isArray(state) || state.length!==2 || state[0]!==1 || state[1]!==this.byteLength)throw new Error("Incompatible state disk adapter");
         this.bootSector=undefined;
     }
+}
+
+/** One guest controller with two adapters; draining and failures cover both slots. */
+export class MachineDiskBuffer extends DiskBuffer {
+    constructor(client,size,onError,second) {
+        super(client,size,onError);
+        if(second)this.secondary=new DiskBuffer(client.slot('hdb'),second.size,onError);
+    }
+    get failed(){return this.primaryFailed||!!this.secondary?.failed;}
+    set failed(value){this.primaryFailed=value;}
+    get snapshotReady(){return this.primaryReady;}
+    set snapshotReady(value){this.primaryReady=value;if(this.secondary)this.secondary.snapshotReady=value;}
+    async drain(){await Promise.all([super.drain(),this.secondary?.drain()]);if(this.secondary?.failed)throw this.secondary.error;}
+    dispose(){super.dispose();this.secondary?.dispose();}
+    async retry(){await Promise.all([super.retry(),this.secondary?.retry()]);}
 }
