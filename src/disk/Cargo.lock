@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "feedtorrent-bep"
-version = "0.0.7-alpha"
+version = "0.0.8-alpha"
 dependencies = [
  "bendy",
  "ed25519-dalek 3.0.0",

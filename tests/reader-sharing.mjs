@@ -22,12 +22,12 @@ await new Promise(r=>server.listen(0,'127.0.0.1',r));const port=server.address()
 const bytes=Buffer.from(Array.from({length:65536},(_,i)=>(i*31+7)%256)),fixture=torrent(bytes,'disk.my98',16384),results=[];
 try{for(const [name,type]of Object.entries({chromium,firefox,webkit})){
  const browser=await type.launch(browserOptions(name));try{
-  const page=await browser.newPage();page.on('pageerror',e=>console.error(name,e.message));await page.goto('http://127.0.0.1:'+port);
+  const page=await browser.newPage();await page.exposeFunction('readerAnnounced',id=>announces.some(m=>m.event==='started'&&m.peer_id===Buffer.from(id,'hex').toString('binary')));page.on('pageerror',e=>console.error(name,e.message));await page.goto('http://127.0.0.1:'+port);
   const before=announces.length;
   const value=await page.evaluate(async({data,metadata,hash,tracker})=>{
    const {WindowTorrents}=await import('/src/disk/web/torrent-window.js');const {default:WebTorrent}=await import('/build/torrent/webtorrent.min.js');const {Wire}=await import('/api.js');
    const check=(v,m)=>{if(!v)throw Error(m);},sleep=ms=>new Promise(r=>setTimeout(r,ms));
-   const until=async(fn,label)=>{const end=performance.now()+5000;while(!fn()&&performance.now()<end)await sleep(10);check(fn(),label);};
+   const until=async(fn,label)=>{const end=performance.now()+5000;while(!await fn()&&performance.now()<end)await sleep(10);check(await fn(),label);};
    const deadline=async(p,label)=>Promise.race([p,new Promise((_,reject)=>setTimeout(()=>reject(Error(label)),5000))]);
    const transports=[],clients=[],connections=[];
    const link=async(a,b)=>{
@@ -57,6 +57,8 @@ try{for(const [name,type]of Object.entries({chromium,firefox,webkit})){
     const seed=source.client.torrents[0];
     check(seed._rechokeNumSlots>0,'explicit publication must permit uploads');
     const reader=new WindowTorrents({sources:{gateways:[],trackers:[tracker]}});transports.push(reader);await reader.open({infoHash:hash,metadata:new Uint8Array(metadata),kind:'disk'});const t=reader.entry(hash).torrent;
+    // The manual wire can finish before RTC offers announce to the tracker.
+    await until(()=>window.readerAnnounced(reader.client.peerId),'reader announced before manual download');
     await link(t,seed);const first=await deadline(reader.read({infoHash:hash,offset:0,length:198}),'default reader download');check(first.every((v,i)=>v===data[i]),'download bytes');check(!t.done,'partial reader fixture');
     const partial=await spy(t);check(partial.wire.peerChoking,'partial reader stays choked');check(!partial.wire.peerPieces.get(0),'partial reader advertises no pieces');check(!partial.wire.peerExtendedHandshake.metadata_size,'reader advertises no metainfo');check(partial.messages.includes('reject')&&!partial.messages.includes('data'),'reader rejects metadata requests');check(t.uploaded===0,'partial reader uploads no payload');
     // Exercise the protocol's allowed-fast receive path even while choked.

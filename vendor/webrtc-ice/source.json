@@ -1,5 +1,5 @@
 {
-  "purpose": "Early SDP signaling with independent ordinary ICE backup, bounded peer delivery and shared-socket reconnection/lifecycle recovery. Review upstream source when upgrading dependencies. Download-only torrents never upload payload or metadata and leave discovery when complete.",
+  "purpose": "Early SDP signaling with independent ordinary ICE backup, bounded peer delivery, shared candidate budgets and failed-peer recovery, and shared-socket reconnection/lifecycle recovery. Review upstream source when upgrading dependencies. Download-only torrents never upload payload or metadata and leave discovery when complete.",
   "sources": [
     {
       "package": "@thaunknown/simple-peer",

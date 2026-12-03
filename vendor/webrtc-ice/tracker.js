@@ -17,6 +17,12 @@ const RECONNECT_MINIMUM = 10 * 1000
 const RECONNECT_MAXIMUM = 60 * 60 * 1000
 const RECONNECT_VARIANCE = 5 * 60 * 1000
 const OFFER_TIMEOUT = 50 * 1000
+const DISCOVERY_FANOUT = 3
+const MAX_PENDING_PEERS = 12
+const FAILED_PEER_COOLDOWN = 15 * 1000
+// A tracker Client belongs to one torrent. Share negotiation/failure budgets
+// across its tracker URLs, without sharing state between publications.
+const discoveryPools = new WeakMap()
 
 class WebSocketTracker extends Tracker {
   constructor (client, announceUrl) {
@@ -30,6 +36,12 @@ class WebSocketTracker extends Tracker {
     this.retries = 0
     this.reconnectTimer = null
     this._stopped = false
+    this._recoveryAttempts = 0
+    if (!discoveryPools.has(client)) discoveryPools.set(client, {
+      pending: new Set(), connected: new Set(), failed: new Map(), trackers: new Set()
+    })
+    this._discovery = discoveryPools.get(client)
+    this._discovery.trackers.add(this)
 
     // Simple boolean flag to track whether the socket has received data from
     // the websocket server since the last time socket.send() was called.
@@ -62,7 +74,7 @@ class WebSocketTracker extends Tracker {
       const numwant = Math.min(opts.numwant, 5)
 
       this._generateOffers(numwant, offers => {
-        params.numwant = numwant
+        params.numwant = offers.length
         params.offers = offers
         this._send(params)
       })
@@ -93,6 +105,7 @@ class WebSocketTracker extends Tracker {
     // A disconnected tracker is already marked destroyed while its retry is
     // pending. Explicit shutdown must still cancel that retry permanently.
     this._stopped = true
+    this._discovery.trackers.delete(this)
     this.reconnecting = false
     clearTimeout(this.reconnectTimer)
     this.reconnectTimer = null
@@ -103,6 +116,8 @@ class WebSocketTracker extends Tracker {
     if (this.destroyed) return cb(null)
 
     this.destroyed = true
+    clearTimeout(this._recoveryTimer)
+    this._recoveryTimer = null
     this._cancelEarlyFallback?.()
     this._cancelPeerDeliveries?.()
 
@@ -305,7 +320,7 @@ class WebSocketTracker extends Tracker {
     if (data.offer && data.peer_id) {
       debug('creating peer (from remote offer)')
       peer = this._createPeer()
-      peer.id = bin2hex(data.peer_id)
+      if (!peer || !this._acceptPeer(peer, bin2hex(data.peer_id))) return
       peer.once('signal', answer => {
         const params = {
           action: 'announce',
@@ -326,13 +341,12 @@ class WebSocketTracker extends Tracker {
       const offerId = bin2hex(data.offer_id)
       peer = this.peers[offerId]
       if (peer) {
-        peer.id = bin2hex(data.peer_id)
-        this._deliverPeerWhenConnected(peer)
-        peer.signal(data.answer)
-
         clearTimeout(peer.trackerTimeout)
         peer.trackerTimeout = null
         delete this.peers[offerId]
+        if (!this._acceptPeer(peer, bin2hex(data.peer_id))) return
+        this._deliverPeerWhenConnected(peer)
+        peer.signal(data.answer)
       } else {
         debug(`got unexpected answer: ${JSON.stringify(data.answer)}`)
       }
@@ -397,42 +411,73 @@ class WebSocketTracker extends Tracker {
     this.socket.send(message)
   }
 
-  _generateOffers (numwant, cb) {
-    const self = this
+  _generateOffers (numwant, cb, options = {}) {
     const offers = []
-    debug('generating %s offers', numwant)
-
-    for (let i = 0; i < numwant; ++i) {
-      generateOffer()
-    }
-    checkDone()
-
-    function generateOffer () {
-      const offerId = arr2hex(randomBytes(20))
-      debug('creating peer (from _generateOffers)')
-      const peer = self.peers[offerId] = self._createPeer({ initiator: true })
-      peer.once('signal', offer => {
-        offers.push({
-          offer,
-          offer_id: hex2bin(offerId)
-        })
-        checkDone()
-      })
-      peer.trackerTimeout = setTimeout(() => {
-        debug('tracker timeout: destroying peer')
-        peer.trackerTimeout = null
-        delete self.peers[offerId]
-        peer.destroy()
-      }, OFFER_TIMEOUT)
-      if (peer.trackerTimeout.unref) peer.trackerTimeout.unref()
-    }
-
-    function checkDone () {
-      if (offers.length === numwant) {
-        debug('generated %s offers', numwant)
+    let pending = 0, generating = true, finished = false
+    const checkDone = () => {
+      if (!generating && !pending && !finished) {
+        finished = true
         cb(offers)
       }
     }
+    for (let i = 0; i < numwant; ++i) {
+      const peer = this._createPeer({initiator: true, ...options})
+      if (!peer) break
+      const offerId = arr2hex(randomBytes(20))
+      this.peers[offerId] = peer
+      pending++
+      let settled = false
+      const complete = offer => {
+        if (settled) return
+        settled = true
+        peer.off('signal', signal)
+        peer.off('close', closed)
+        if (offer) offers.push({offer, offer_id: hex2bin(offerId)})
+        pending--
+        checkDone()
+      }
+      const signal = offer => complete(offer)
+      const closed = () => complete()
+      peer.once('signal', signal)
+      peer.once('close', closed)
+      peer.once('close', () => {
+        clearTimeout(peer.trackerTimeout)
+        if (this.peers?.[offerId] === peer) delete this.peers[offerId]
+      })
+      peer.trackerTimeout = setTimeout(() => {
+        if (this.peers?.[offerId] === peer) delete this.peers[offerId]
+        peer.trackerTimeout = null
+        peer.destroy()
+      }, OFFER_TIMEOUT)
+      peer.trackerTimeout.unref?.()
+    }
+    generating = false
+    checkDone()
+  }
+
+  _acceptPeer (peer, id) {
+    const failed = this._discovery.failed
+    const now = Date.now()
+    for (const [key, time] of failed) if (now - time >= FAILED_PEER_COOLDOWN) failed.delete(key)
+    if (failed.has(id)) {
+      peer.destroy()
+      this._queueDiscovery()
+      return false
+    }
+    peer.id = id
+    return true
+  }
+
+  _queueDiscovery () {
+    if (this.destroyed || this.reconnecting || this._stopped ||
+        this._discovery.connected.size || this._recoveryTimer || this._recoveryAttempts >= 2) return
+    this._recoveryTimer = setTimeout(() => {
+      this._recoveryTimer = null
+      if (this.destroyed || this.reconnecting || this._stopped || this._discovery.connected.size) return
+      this._recoveryAttempts++
+      this.announce({...this.client._defaultAnnounceOpts(), event: undefined, numwant: DISCOVERY_FANOUT})
+    }, 250)
+    this._recoveryTimer.unref?.()
   }
 
   _deliverPeerWhenConnected (peer) {
@@ -477,7 +522,7 @@ class WebSocketTracker extends Tracker {
     }
     const start = () => {
       cancel()
-      if (fast.connected || this.destroyed || this.reconnecting || !this.socket?.connected) return
+      if (fast.connected || this._discovery?.connected.size || this.destroyed || this.reconnecting || !this.socket?.connected) return
       this._earlyFallbackUsed = true
       this._ordinaryBackup()
     }
@@ -492,28 +537,23 @@ class WebSocketTracker extends Tracker {
   }
 
   _ordinaryBackup () {
-    // At most one backup per tracker lifetime; subsequent attempts use ordinary ICE.
     if (this.destroyed || !this.socket?.connected) return
-    const offerId = arr2hex(randomBytes(20))
-    const peer = this.peers[offerId] = this._createPeer({initiator:true, earlySignal:false})
-    peer.once('signal', offer => {
-      if (this.destroyed || peer.destroyed || !this.socket?.connected) return
-      const params = {action:'announce', info_hash:this.client._infoHashBinary,
-        peer_id:this.client._peerIdBinary, numwant:1,
-        offers:[{offer, offer_id:hex2bin(offerId)}]}
+    this._generateOffers(DISCOVERY_FANOUT, offers => {
+      if (!offers.length || this.destroyed || !this.socket?.connected) return
+      const params = {action: 'announce', info_hash: this.client._infoHashBinary,
+        peer_id: this.client._peerIdBinary, numwant: offers.length, offers}
       if (this._trackerId) params.trackerid = this._trackerId
       this._send(params)
-    })
-    peer.trackerTimeout = setTimeout(() => {
-      if (this.peers) delete this.peers[offerId]
-      peer.trackerTimeout = null
-      peer.destroy()
-    }, OFFER_TIMEOUT)
-    peer.trackerTimeout.unref?.()
+    }, {earlySignal: false})
   }
 
   _createPeer (opts) {
     const self = this
+    const pool = this._discovery
+    // Leave room for incoming offers from another peer instead of allowing
+    // unanswered outgoing offers to occupy every negotiation slot.
+    const limit = opts?.initiator ? MAX_PENDING_PEERS - 2 : MAX_PENDING_PEERS
+    if (pool.pending.size >= limit) return null
 
     opts = Object.assign({
       trickle: false,
@@ -523,6 +563,19 @@ class WebSocketTracker extends Tracker {
     }, opts)
 
     const peer = new Peer(opts)
+    pool.pending.add(peer)
+    let connected = false
+    peer.once('close', () => {
+      pool.pending.delete(peer)
+      pool.connected.delete(peer)
+      if (this.destroyed || this._stopped) return
+      if (!connected && peer.id) {
+        pool.failed.delete(peer.id)
+        pool.failed.set(peer.id, Date.now())
+        if (pool.failed.size > 64) pool.failed.delete(pool.failed.keys().next().value)
+      }
+      this._queueDiscovery()
+    })
     if (opts.earlySignal) peer.once('earlySignal', () => this._armEarlyFallback(peer))
 
     peer.once('error', onError)
@@ -540,6 +593,16 @@ class WebSocketTracker extends Tracker {
     // Once the peer is emitted in a 'peer' event, then it's the consumer's
     // responsibility to listen for errors, so the listeners are removed here.
     function onConnect () {
+      connected = true
+      pool.pending.delete(peer)
+      pool.connected.add(peer)
+      pool.failed.delete(peer.id)
+      for (const tracker of pool.trackers) {
+        clearTimeout(tracker._recoveryTimer)
+        tracker._recoveryTimer = null
+        tracker._recoveryAttempts = 0
+        tracker._cancelEarlyFallback()
+      }
       peer.removeListener('error', onError)
       peer.removeListener('connect', onConnect)
     }

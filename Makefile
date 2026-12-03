@@ -92,6 +92,7 @@ site-test: site
 	node scripts/run-browser-test.mjs tests/torrent-ice.mjs
 	node --test tests/torrent-lifecycle.test.mjs
 	node scripts/run-browser-test.mjs tests/torrent-reconnect.mjs
+	node scripts/run-browser-test.mjs tests/torrent-discovery.mjs
 	node scripts/run-browser-test.mjs tests/pages/direct-pointer.mjs
 	node scripts/run-browser-test.mjs tests/pages/display.mjs
 

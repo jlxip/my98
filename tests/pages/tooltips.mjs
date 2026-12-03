@@ -24,6 +24,9 @@ try {for(const [name,engine] of Object.entries({chromium,firefox,webkit}).filter
                 V86.prototype.run=function(...args){
                     if(!window.vm){
                         window.vm=this;window.boots=0;window.mouseClicks=[];
+                        // This suite tests help/actions, not the container's audio
+                        // device. A headless AudioContext.resume can stay pending.
+                        if(this.speaker_adapter)this.speaker_adapter.resume=async()=>{};
                         this.v86.cpu.io.register_write(0x2010,{},v=>{if(v===0xa5)window.boots++;});
                         const send=this.bus.send;
                         this.bus.send=function(type,value){if(type==='mouse-click')mouseClicks.push(value);return send.call(this,type,value);};
@@ -43,7 +46,14 @@ try {for(const [name,engine] of Object.entries({chromium,firefox,webkit}).filter
         if([...blocks].some(block=>block.startsWith('desktop-'))) {
         const page=await browser.newPage({viewport:{width:1280,height:900}}),errors=await prepare(page);
         const visible=id=>page.locator('#'+id+'-tooltip').waitFor({state:'visible'});
-        async function hover(id){await page.mouse.move(1,1);await page.locator('#'+id+'-anchor').hover();await visible(id);}
+        async function hover(id){
+            const anchor=page.locator('#'+id+'-anchor');
+            // Scrolling dismisses help. Finish it before entering the control,
+            // including scroll events queued by insertion/viewport changes.
+            await anchor.evaluate(e=>e.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
+            await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+            await page.mouse.move(1,1);await anchor.hover();await visible(id);
+        }
         if(blocks.has('desktop-actions')) {
         assert.deepEqual(await page.locator('.ui-info').evaluateAll(es=>es.map(e=>e.id).sort()),['disk-coverage-info','disk-replica-info']);
         assert.equal(await page.locator('#publication-info,#disk-name-info,#touch-controls-info,#controls .ui-info').count(),0);
