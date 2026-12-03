@@ -7,7 +7,8 @@ import { bootEncrypted } from "./encrypted.mjs";
 
 const output = "build/pages-tests/controls";
 await mkdir(output, { recursive: true });
-const fixture = await diskFixture({isolated: true});
+// Emit A5 on port 2010 on every cold/reset boot, then CLI/HLT.
+const fixture = await diskFixture({bootCode: [0xba,0x10,0x20,0xb0,0xa5,0xee,0xfa,0xf4,0xeb,0xfd]});
 try {
     for(const [name, engine] of Object.entries({chromium, webkit})) {
         const server = await serveSite({headers: true}), browser = await engine.launch();
@@ -39,9 +40,16 @@ try {
             await page.waitForFunction(() => !document.body.inert);
             await page.evaluate(async () => {
                 const {V86} = await import("./build/libv86.mjs"), run = V86.prototype.run;
-                V86.prototype.run = function(...args) { window.vm = this; return run.apply(this, args); };
+                V86.prototype.run = function(...args) {
+                    if(window.vm !== this) {
+                        window.vm = this; window.boots = 0;
+                        this.v86.cpu.io.register_write(0x2010, {}, value => { if(value === 0xa5) window.boots++; });
+                    }
+                    return run.apply(this, args);
+                };
             });
             await bootEncrypted(page, fixture.file);
+            await page.waitForFunction(() => window.boots === 1);
             assert.equal(await page.locator("#fullscreen").isVisible(), false);
             assert.equal(await page.locator("#view-controls").isVisible(), false);
             await page.keyboard.press("Escape");
@@ -79,8 +87,19 @@ try {
             await page.keyboard.press("Escape"); assert.equal(await page.locator("#reset").getAttribute("data-confirm"), null);
             await page.locator("#reset").click(); await page.locator("#mute").focus();
             assert.equal(await page.locator("#reset").getAttribute("data-confirm"), null);
-            await page.locator("#reset").focus(); await page.keyboard.press("Enter"); await page.keyboard.press("Enter"); await ready();
+            // Two real mouse clicks must confirm in Safari/WebKit too. Counting
+            // guest boot events also catches a restart call that never reboots.
+            await page.locator("#reset").click();
+            assert.equal(await page.locator("#reset").getAttribute("data-confirm"), "true");
+            assert.equal(await page.evaluate(() => window.resets), 0);
+            assert.equal(await page.evaluate(() => window.boots), 1);
+            await page.locator("#reset").click(); await ready();
             assert.equal(await page.evaluate(() => window.resets), 1);
+            await page.waitForFunction(() => window.boots === 2);
+
+            await page.locator("#reset").focus(); await page.keyboard.press("Enter"); await page.keyboard.press("Enter"); await ready();
+            assert.equal(await page.evaluate(() => window.resets), 2);
+            await page.waitForFunction(() => window.boots === 3);
 
             // Each drive toggles in place, with independent state and exact floppy downloads.
             for(const drive of ["cdrom", "fda", "fdb"]) {

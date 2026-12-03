@@ -77,7 +77,9 @@ site-test: site
 	node scripts/run-browser-test.mjs tests/pages/mobile.mjs
 	node scripts/run-browser-test.mjs tests/pages/controls.mjs
 	node scripts/run-browser-test.mjs tests/pages/ux.mjs
+	node scripts/run-browser-test.mjs tests/pages/tooltips.mjs
 	node --test tests/two-disks-scheduler.test.mjs tests/publication-session.test.mjs tests/feedtorrent-protocol.test.mjs tests/torrent-state-queue.test.mjs tests/startup-prefetch.test.mjs tests/torrent-startup-window.test.mjs tests/publication-replicas.test.mjs tests/publication-seeds.test.mjs
+	node scripts/run-browser-test.mjs tests/reader-sharing.mjs
 	node scripts/run-browser-test.mjs tests/torrent-store.mjs
 	node scripts/run-browser-test.mjs tests/feedtorrent-records.mjs
 	node scripts/run-browser-test.mjs tests/disk-publication.mjs
@@ -88,6 +90,8 @@ site-test: site
 	node scripts/run-browser-test.mjs tests/remote-publication-update.mjs
 	node scripts/run-browser-test.mjs tests/pages/publication-update.mjs
 	node scripts/run-browser-test.mjs tests/torrent-ice.mjs
+	node --test tests/torrent-lifecycle.test.mjs
+	node scripts/run-browser-test.mjs tests/torrent-reconnect.mjs
 	node scripts/run-browser-test.mjs tests/pages/direct-pointer.mjs
 	node scripts/run-browser-test.mjs tests/pages/display.mjs
 

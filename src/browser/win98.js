@@ -296,6 +296,11 @@ function cancelReset()
     delete $("reset").dataset.confirm;
     setControlIcon($("reset"), "rotate-cw", "Reset");
 }
+$("reset").addEventListener("mousedown", event => {
+    // WebKit blurs even a focused button on mousedown. Keep the armed button
+    // focused until its confirming click; other focus changes still cancel.
+    if(event.button === 0 && $("reset").dataset.confirm === "true") event.preventDefault();
+});
 $("reset").addEventListener("click", () => {
     if(busy || diskBlocked || !emulator) return;
     if($("reset").dataset.confirm !== "true")

@@ -1,5 +1,5 @@
 {
-  "purpose": "Early SDP signaling with independent ordinary ICE backup and bounded peer delivery. Review upstream source when upgrading dependencies.",
+  "purpose": "Early SDP signaling with independent ordinary ICE backup, bounded peer delivery and shared-socket reconnection/lifecycle recovery. Review upstream source when upgrading dependencies. Download-only torrents never upload payload or metadata and leave discovery when complete.",
   "sources": [
     {
       "package": "@thaunknown/simple-peer",
@@ -22,6 +22,30 @@
       "repository": {
         "type": "git",
         "url": "git://github.com/webtorrent/bittorrent-tracker.git"
+      },
+      "license": "MIT"
+    },
+    {
+      "package": "webtorrent",
+      "version": "3.0.21",
+      "module": "lib/torrent.js",
+      "upstream_sha256": "1d845c588874d0288cfe0a7f6076ed1ebda5c6409a159f48cd47c1e9561cefc9",
+      "local": "torrent.js",
+      "repository": {
+        "type": "git",
+        "url": "git://github.com/webtorrent/webtorrent.git"
+      },
+      "license": "MIT"
+    },
+    {
+      "package": "ut_metadata",
+      "version": "5.0.1",
+      "module": "index.js",
+      "upstream_sha256": "22d327c14e29ae6649e669eef5594139bfe3d00e5e54c88b402086ac2ea8f9c5",
+      "local": "metadata.js",
+      "repository": {
+        "type": "git",
+        "url": "git://github.com/webtorrent/ut_metadata.git"
       },
       "license": "MIT"
     }

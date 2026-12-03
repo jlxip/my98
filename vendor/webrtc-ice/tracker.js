@@ -29,6 +29,7 @@ class WebSocketTracker extends Tracker {
     this.reconnecting = false
     this.retries = 0
     this.reconnectTimer = null
+    this._stopped = false
 
     // Simple boolean flag to track whether the socket has received data from
     // the websocket server since the last time socket.send() was called.
@@ -89,6 +90,16 @@ class WebSocketTracker extends Tracker {
   }
 
   destroy (cb = noop) {
+    // A disconnected tracker is already marked destroyed while its retry is
+    // pending. Explicit shutdown must still cancel that retry permanently.
+    this._stopped = true
+    this.reconnecting = false
+    clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = null
+    this._destroySocket(cb)
+  }
+
+  _destroySocket (cb = noop) {
     if (this.destroyed) return cb(null)
 
     this.destroyed = true
@@ -156,6 +167,7 @@ class WebSocketTracker extends Tracker {
   }
 
   _openSocket () {
+    if (this._stopped) return
     this.destroyed = false
 
     if (!this.peers) this.peers = {}
@@ -178,6 +190,10 @@ class WebSocketTracker extends Tracker {
       socketPool[this.announceUrl].consumers += 1
       if (this.socket.connected) {
         this._onSocketConnectBound()
+      } else {
+        // Every consumer must finish its own reconnect transition, including
+        // those joining a shared socket before its handshake completes.
+        this.socket.once('connect', this._onSocketConnectBound)
       }
     } else {
       const parsedUrl = new URL(this.announceUrl)
@@ -205,6 +221,20 @@ class WebSocketTracker extends Tracker {
       this.reconnecting = false
       this.retries = 0
       this.announce(this.client._defaultAnnounceOpts())
+    }
+  }
+
+  // Resume discovery after the page/network becomes available again. Keep an
+  // in-flight handshake and established torrent wires; only expedite our retry.
+  resume () {
+    if (this._stopped) return
+    if (this.socket?.connected) {
+      if (this.reconnecting) this._onSocketConnect()
+      else this.announce(this.client._defaultAnnounceOpts())
+    } else if (this.destroyed && this.reconnecting) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+      this._openSocket()
     }
   }
 
@@ -331,24 +361,26 @@ class WebSocketTracker extends Tracker {
 
   _onSocketClose () {
     if (this.destroyed) return
-    this.destroy()
+    this._destroySocket()
     this._startReconnectTimer()
   }
 
   _onSocketError (err) {
     if (this.destroyed) return
-    this.destroy()
+    this._destroySocket()
     // errors will often happen if a tracker is offline, so don't treat it as fatal
     this.client.emit('warning', err)
     this._startReconnectTimer()
   }
 
   _startReconnectTimer () {
+    if (this._stopped) return
     const ms = Math.floor(Math.random() * RECONNECT_VARIANCE) + Math.min(Math.pow(2, this.retries) * RECONNECT_MINIMUM, RECONNECT_MAXIMUM)
 
     this.reconnecting = true
     clearTimeout(this.reconnectTimer)
     this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
       this.retries++
       this._openSocket()
     }, ms)

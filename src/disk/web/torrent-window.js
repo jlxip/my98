@@ -2,6 +2,7 @@ import {TorrentPieceStore,clearTorrentCache} from "./torrent-store.js";
 import {verifyMetadata,infoHash,COMPONENT_NAMES} from "./torrent-protocol.js";
 import {torrentSources,DEFAULT_TORRENT_SOURCES} from "./torrent-sources.js";
 import {PublicationReplicas} from "./publication-replicas.js";
+import {TorrentLifecycle} from "./torrent-lifecycle.js";
 export {torrentSources} from "./torrent-sources.js";
 
 const fail=(code,message)=>Object.assign(new Error(message),{code});
@@ -33,7 +34,9 @@ async function webTorrentFactory() {
 
 /** Window owns WebTorrent and ciphertext I/O. No identity, capability or plaintext. */
 export class WindowTorrents {
-    constructor({sources=DEFAULT_TORRENT_SOURCES,clientFactory=webTorrentFactory,store=TorrentPieceStore,onProgress=()=>{},timeout=60000}={}) {
+    constructor({seeding=false,sources=DEFAULT_TORRENT_SOURCES,clientFactory=webTorrentFactory,store=TorrentPieceStore,onProgress=()=>{},timeout=60000}={}) {
+        if(typeof seeding!=="boolean")throw new TypeError("seeding must be a boolean");
+        this.seeding=seeding;
         this.sources=torrentSources(sources);this.clientFactory=clientFactory;this.store=store;
         this.onProgress=onProgress;this.timeout=timeout;this.entries=new Map();this.opening=new Map();
         this.closed=false;this.epoch=0;this.discoveries=new Set();this.recovering=new Map();this.openingJobs=new Map();this.componentMetadata=new Map();this.probes=new Map();
@@ -57,6 +60,7 @@ export class WindowTorrents {
             this.client=new WebTorrent({dht:false,lsd:false,utp:false,maxConns:8,
                 webSeeds:false,tracker:this.sources.trackers.length?{}:false});
             this.client.on("error",error=>{for(const entry of this.entries.values())this.failed(entry,error);});
+            this.lifecycle=new TorrentLifecycle(this.client);
             return this.client;
         })();
         return this.clientPromise;
@@ -196,7 +200,7 @@ export class WindowTorrents {
                     destroy(callback){this.close(callback);}
                 }
                 try {
-                    probe=client.add(hash,{announce:this.sources.trackers,getAnnounceOpts:()=>({numwant:1}),urlList:[],store:kind==="catalog"?CatalogStore:Store,storeCacheSlots:0,deselect:true,skipVerify:false,destroyStoreOnDestroy:false});
+                    probe=client.add(hash,{uploads:this.seeding?undefined:false,announce:this.sources.trackers,getAnnounceOpts:()=>({numwant:1}),urlList:[],store:kind==="catalog"?CatalogStore:Store,storeCacheSlots:0,deselect:true,skipVerify:false,destroyStoreOnDestroy:false});
                     probe.once("error",finish(reject));
                     probe.once("metadata",()=>{void verifyMetadata(new Uint8Array(probe.metadata),hash,kind).then(value=>{
                         if(this.closed || epoch!==this.epoch)throw fail("CANCELLED","Metadata lookup cancelled");
@@ -225,7 +229,7 @@ export class WindowTorrents {
             const entry={...parsed,metadata:parsed.metadata,readers:new Set(),background:false,paused:false,rescanned:false};
             const adopted=this.probes.get(hash);this.probes.delete(hash);
             if(adopted?.destroyed)throw fail("TRANSPORT_ERROR","Catalog peer disconnected before adoption");
-            const torrent=adopted||client.add(parsed.metadata,{announce:this.sources.trackers,
+            const torrent=adopted||client.add(parsed.metadata,{uploads:this.seeding?undefined:false,announce:this.sources.trackers,
                 // Only configured WebRTC peers and verified cache provide bytes.
                 urlList:[],
                 getAnnounceOpts:()=>({numwant:1}),
@@ -578,6 +582,7 @@ export class WindowTorrents {
         } finally {this.clearing=false;}
     }
     async close() {
+        this.lifecycle?.close();
         this.replicas?.close();
         this.closed=true;this.cancel();
         await Promise.all([...this.entries.keys()].map(hash=>this.remove(hash)));

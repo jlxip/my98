@@ -19,18 +19,19 @@ export function readOnlyPublicKey(readKey) {
 }
 
 export class Slop86Disk {
-    static async create({ workerUrl = new URL("./worker.js", import.meta.url), onProgress, onAnalysis, onPublication, onPublishing } = {}) {
-        const client = new Slop86Disk(workerUrl, onProgress, onAnalysis, onPublication, onPublishing);
+    static async create({ seeding = false, workerUrl = new URL("./worker.js", import.meta.url), onProgress, onAnalysis, onPublication, onPublishing } = {}) {
+        if(typeof seeding!=="boolean")throw new TypeError("seeding must be a boolean");
+        const client = new Slop86Disk(workerUrl, onProgress, onAnalysis, onPublication, onPublishing, seeding);
         try { await client.ready; return client; }
         catch(error) { client.terminate(); throw error; }
     }
-    constructor(url, onProgress, onAnalysis, onPublication, onPublishing) {
+    constructor(url, onProgress, onAnalysis, onPublication, onPublishing, seeding = false) {
         this.worker = new Worker(url, { type: "module" });
         this.pending = new Map(); this.next = 0; this.closed = false; this.cancelEpoch = 0; this.publicationCancelEpoch=0;
         this.closeListeners = new Set();
         const channel=new MessageChannel();
         this.torrentHost=new WindowTorrentPort(channel.port1,
-            (sources,onProgress)=>new WindowTorrents({sources,onProgress}),clearTorrentCache);
+            (sources,onProgress)=>new WindowTorrents({sources,onProgress,seeding}),clearTorrentCache);
         this.worker.postMessage({op:"torrentPort",port:channel.port2},[channel.port2]);
         this.closeListeners.add(()=>{void this.torrentHost.close();});
         if(globalThis.crossOriginIsolated && typeof SharedArrayBuffer !== "undefined") {

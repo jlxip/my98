@@ -49,7 +49,7 @@ header { flex: 0 0 auto; padding: 12px 18px 6px; border-bottom: 1px solid var(--
 #controls { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 8px; }
 fieldset { min-inline-size: 0; max-width: 100%; border: 0; padding: 0; margin: 0; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 legend { color: var(--muted-foreground); font-size: 11px; padding: 0 0 4px; }
-.media > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.media > span:not(.ui-control) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 #session .icon-button { --button-bg: var(--secondary); --button-fg: var(--secondary-foreground); display: inline-flex; align-items: center; justify-content: center; flex: 0 0 56px; width: 56px; height: 56px; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--button-bg); color: var(--button-fg); }
 #session .icon-button:hover { --button-bg: var(--accent); }
 #session .icon-button[aria-pressed=true], #session .icon-button[aria-checked=true] { --button-bg: var(--primary); --button-fg: var(--primary-foreground); border-color: var(--primary); }
@@ -151,3 +151,13 @@ html.vm-expanded, html.vm-expanded body { overflow: hidden; overscroll-behavior:
 .ui-help > [aria-hidden=true] { display: none; }
 #controls legend { display: flex; align-items: center; }
 @media (any-pointer: coarse) { .ui-help > .ui-info, #disk-workspace .ui-help > .ui-info { min-width: 44px; width: 44px; height: 44px; min-height: 44px; } #disk-workspace .icon-button { min-width: 44px; width: 44px; height: 44px; } }
+
+/* Tooltip anchors preserve actions; only disabled controls delegate focus to the anchor. */
+.ui-control { display: inline-flex; align-items: center; flex-shrink: 0; }
+.ui-control.touch-control { display: none; }
+.ui-control > button:disabled { pointer-events: none; }
+.ui-control, .ui-help-content { -webkit-touch-callout: none; }
+#disk-close-anchor { margin-left: auto; }
+#fullscreen-anchor { flex-shrink: 0; }
+.ui-tooltip-layer { position: static; width: 0; height: 0; margin: 0; }
+.ui-tooltip-layer > [data-popover] { animation: none; transition: none; }

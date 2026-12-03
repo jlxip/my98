@@ -87,8 +87,8 @@ try {for(const [name,engine] of Object.entries({chromium,firefox,webkit}).filter
         await page.locator('#disk-close').click();await dialog.locator('#ui-confirm-accept').click();await page.locator('#disk-login').waitFor({state:'visible'});
         await bootEncrypted(page,fixture.file);await page.keyboard.press('Escape');await page.waitForFunction(()=>!document.querySelector('#vm-view').classList.contains('expanded'));
         await page.waitForFunction(()=>uxVm.v86.cpu.in_hlt[0]&&!document.querySelector('#disk-publish').disabled);
-        await page.locator('#machine-info').hover();assert(await page.locator('#machine-help').isVisible());await page.keyboard.press('Escape');assert(await page.locator('#machine-help').isHidden());
-        await page.locator('#pause').click();await page.waitForFunction(()=>!document.querySelector('#pause').disabled);await page.locator('#machine-info').focus();assert.match(await page.locator('#machine-help').textContent(),/Resume/);await page.keyboard.press('Escape');
+        await page.locator('#pause').hover();await page.locator('#pause-tooltip').waitFor({state:'visible'});await page.keyboard.press('Escape');assert(await page.locator('#pause-tooltip').isHidden());
+        await page.locator('#pause').click();await page.waitForFunction(()=>!document.querySelector('#pause').disabled);await page.locator('#reset').focus();await page.keyboard.press(name==='webkit'?'Alt+Shift+Tab':'Shift+Tab');await page.locator('#pause-tooltip').waitFor({state:'visible'});assert.match(await page.locator('#pause-tooltip').textContent(),/Resume/);await page.keyboard.press('Escape');
         await page.locator('#pause').click();await page.waitForFunction(()=>!document.querySelector('#disk-publish').disabled);
         await page.evaluate(()=>{
             window.uxOriginal=structuredClone(uxSession.description);
@@ -112,8 +112,8 @@ try {for(const [name,engine] of Object.entries({chromium,firefox,webkit}).filter
         await page.evaluate(async()=>{const {confirmAction}=await import('/src/browser/ui-dialogs.js');window.uxAnswers=[];confirmAction({title:'Fullscreen fixture',message:'Escape closes this dialog only.',confirmLabel:'Accept'}).then(v=>uxAnswers.push(v));});
         await page.keyboard.press('Escape');await page.waitForFunction(()=>uxAnswers.length===1);assert(await page.locator('#vm-view').evaluate(e=>e.classList.contains('expanded')));await page.keyboard.press('Escape');
         for(const width of [1280,390,320]) {
-            await page.setViewportSize({width,height:900});await page.locator('#pause').focus();await page.locator('#machine-info').focus();
-            const box=await page.locator('#machine-help').boundingBox();assert(box&&box.x>=0&&box.x+box.width<=width+1,JSON.stringify(box));
+            await page.setViewportSize({width,height:900});await page.locator('#reset').focus();await page.keyboard.press(name==='webkit'?'Alt+Shift+Tab':'Shift+Tab');await page.locator('#pause-tooltip').waitFor({state:'visible'});
+            const box=await page.locator('#pause-tooltip').boundingBox();assert(box&&box.x>=0&&box.x+box.width<=width+1,JSON.stringify(box));
             await page.screenshot({path:output+'/'+name+'-'+width+'.png',fullPage:true});await page.keyboard.press('Escape');
             assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),JSON.stringify(await page.evaluate(()=>[...document.querySelectorAll('body *')].map(e=>{const r=e.getBoundingClientRect();return {id:e.id,tag:e.tagName,left:r.left,right:r.right,width:r.width};}).filter(r=>r.width&&r.right>innerWidth+1))));
         }
@@ -130,6 +130,9 @@ try {for(const [name,engine] of Object.entries({chromium,firefox,webkit}).filter
             await info.tap();assert(await help.isVisible());await info.tap();assert(await help.isHidden());
             await info.tap();assert(await help.isVisible());await touch.locator('#disk-brand').tap();assert(await help.isHidden());
         } finally {await touch.close();}
-        console.log(name+': eight confirmations, busy/context/duplicate guards, grouped help/click/exterior/Tab/touch, drafts, icons and mobile PASS');
+        console.log(name+': eight confirmations, busy/context/duplicate guards, individual tooltips, info/click/exterior/Tab/touch, drafts, icons and mobile PASS');
+    } catch(error) {
+        for(const context of browser.contexts())for(const page of context.pages())console.error(name+' UX diagnostic',await page.evaluate(()=>({active:document.activeElement?.id,focusVisible:document.activeElement?.matches(':focus-visible'),tips:[...document.querySelectorAll('[role=tooltip][aria-hidden=false]')].map(e=>e.id),pauseDisabled:document.querySelector('#pause')?.disabled})).catch(String));
+        throw error;
     } finally {await browser.close();}
 }} finally {await server.close();await fixture.close();}

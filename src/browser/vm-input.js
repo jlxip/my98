@@ -92,7 +92,8 @@ export function setupTouch({ display, view, drag, right, getMachine, focus })
 export function setupFullscreen({ view, toggleButton, toolbar, fit, focus, status, release, change })
 {
     let expanded = false, native = false, revision = 0;
-    const home = toggleButton.parentNode, next = toggleButton.nextSibling;
+    const toggleControl = toggleButton.closest(".ui-control") || toggleButton;
+    const home = toggleControl.parentNode, next = toggleControl.nextSibling;
     const fullscreenElement = () => document.fullscreenElement || document.webkitFullscreenElement;
     function resize()
     {
@@ -109,8 +110,8 @@ export function setupFullscreen({ view, toggleButton, toolbar, fit, focus, statu
         expanded = value;
         view.classList.toggle("expanded", value);
         document.documentElement.classList.toggle("vm-expanded", value);
-        if(value) toolbar.append(toggleButton);
-        else home.insertBefore(toggleButton, next);
+        if(value) toolbar.append(toggleControl);
+        else home.insertBefore(toggleControl, next);
         setControlIcon(toggleButton, value ? "minimize" : "monitor", value ? "Exit fullscreen" : "Fullscreen");
         release();
         if(changed) change(value);

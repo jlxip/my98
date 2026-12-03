@@ -20,7 +20,7 @@ export interface DiskTraceEvent {type:string;unit?:number;time:number;offset?:nu
 /** Extract the public identity from a v2 credential, validating its encoding. */
 export function readOnlyPublicKey(readKey:string):Uint8Array;
 export class Slop86Disk {
- static create(options?:{workerUrl?:URL|string;onProgress?:(progress:{slot?:string;phase:string;completed:number;total:number;readBytes:number;readCalls:number})=>void;onAnalysis?:(event:{type:'analysis';error:string})=>void;onPublishing?:(event:PublishingStatus)=>void;onPublication?:(event:{state:"fixed"|"checking"|"complete"|"unavailable"|"conflict";sequence:string|null;selectedSequence:string|null;infoHash?:string|null;selectedInfoHash?:string|null;sourceId?:string|null;fatal?:boolean;error?:{code:string;message:string}})=>void}):Promise<Slop86Disk>;
+ static create(options?:{seeding?:boolean;workerUrl?:URL|string;onProgress?:(progress:{slot?:string;phase:string;completed:number;total:number;readBytes:number;readCalls:number})=>void;onAnalysis?:(event:{type:'analysis';error:string})=>void;onPublishing?:(event:PublishingStatus)=>void;onPublication?:(event:{state:"fixed"|"checking"|"complete"|"unavailable"|"conflict";sequence:string|null;selectedSequence:string|null;infoHash?:string|null;selectedInfoHash?:string|null;sourceId?:string|null;fatal?:boolean;error?:{code:string;message:string}})=>void}):Promise<Slop86Disk>;
  slot(slot:"hda"|"hdb"):Slop86Disk;
  prepareDisk(options:{target:"hda"|"hdb";kind:"open"|"create"|"createEmpty"|"remove";file?:File|Blob;sizeBytes?:number}):Promise<{token:number;description:DiskState|null}>;
  commitDisk(token:number):Promise<DiskState>;

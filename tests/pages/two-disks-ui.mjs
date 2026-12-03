@@ -39,9 +39,10 @@ try {for(const [name,type] of Object.entries({chromium,webkit})) {
         await page.locator('#pause').click();await page.locator('#disk-menu-trigger').click();
         assert.equal(await page.locator('#disk-save-disks').isDisabled(),true);
         await page.locator('#pause').click();await page.waitForFunction(()=>document.querySelector('#ips').textContent==='0.0 MIPS');
-        const downloads=[];page.on('download',value=>downloads.push(value));await diskAction(page,'disk-save-disks');
+        const downloads=[],bothDownloads=page.waitForEvent('download',{predicate:value=>{downloads.push(value);return downloads.length===2;}});
+        void bothDownloads.catch(()=>{});await diskAction(page,'disk-save-disks');
         await page.waitForFunction(()=>document.querySelector('#disk-status').textContent.includes('Both downloads are prepared'));
-        assert.equal(downloads.length,2);for(const item of downloads)await item.saveAs(`build/two-disks/${name}-${item.suggestedFilename()}`);
+        await bothDownloads;assert.equal(downloads.length,2);assert.deepEqual(downloads.map(item=>item.suggestedFilename()).sort(),['disk1.my98','disk2.my98']);for(const item of downloads)await item.saveAs(`build/two-disks/${name}-${item.suggestedFilename()}`);
         download=page.waitForEvent('download');await diskAction(page,'disk-retry');assert.match((await download).suggestedFilename(),/^disk2-.*\.my98$/);
         await page.setViewportSize({width:390,height:844});await page.screenshot({path:`build/two-disks/${name}-mobile.png`});
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);

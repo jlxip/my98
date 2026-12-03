@@ -16,9 +16,6 @@ export function setupDisk(host) {
     for(const menu of dropdowns)menu.querySelector(':scope > button').addEventListener('click',()=>menu.querySelector(':scope > button').focus({preventScroll:true}));
     diskMenu.addEventListener('click',event=>{if(event.target.closest('#disk-empty')&&!$("empty-form").hidden)$("empty-size").focus();});
     addHelp(null,{id:'seedboxes',button:$("replica-info"),content:$("replica-help"),text:$("replica-help").textContent});
-    const publicationLabel=document.createElement('span');publicationLabel.textContent='Publication';
-    $("seeding").insertBefore(publicationLabel,$("seeding").lastElementChild);
-    addHelp(publicationLabel,{id:'publication',text:'Copy magnet: copy the link that follows this identity.\nStop seeding: stop sharing the prepared snapshot from this page.'});
     let operationTrigger,confirmationUsed=false;
     const context = () => [session.client,session.selectedSlot,session.description?.disk_id?.join(','),session.description?.remote?.infoHash,session.description?.remote?.sequence,session.pendingPublication?.sequence];
     async function confirm(title,text,confirmLabel) {
@@ -93,7 +90,7 @@ export function setupDisk(host) {
         const replicas=value.replicas||{complete:0,label:'0',unavailable:0};
         $("replica-notice").hidden=!value.active||replicas.complete>0;
         $("replica-count").textContent=replicas.label;
-        $("replica-status").textContent=replicas.complete>0?'Complete replica confirmed.':replicas.unavailable?'Some FeedTorrent receivers cannot report progress. Keep this page open.':'Waiting for a complete replica. Keep this page open.';
+        $("replica-status").textContent=replicas.complete>0?'Complete replica confirmed.':replicas.unavailable?'Some FeedTorrent receivers cannot report progress. Keep this page visible.':'Waiting for a complete replica. Keep this page visible.';
         if(replicas.complete>0&&replicas.unavailable)$("replica-status").textContent+=' Some receivers cannot report progress.';
         $("seed-local").textContent=value.seedError?'Snapshot retained. Seeding error: '+value.seedError.message:value.active&&value.state!=='preparing'?'This page is seeding the prepared snapshot.':'';
         $("retry-publication").hidden=value.state!=="unconfirmed";

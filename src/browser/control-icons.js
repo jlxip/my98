@@ -36,7 +36,7 @@ export function setControlIcon(button, name, label, help = label)
 export function setupControlIcons()
 {
     const controls = {
-        "disk-copy-magnet": ["magnet", "Copy magnet"], "disk-stop-seeding": ["pause", "Stop seeding"], "disk-close": ["log-out", "Close identity"],
+        "disk-copy-magnet": ["magnet", "Copy magnet", "Copy magnet: copy the link that follows this identity"], "disk-stop-seeding": ["pause", "Stop seeding", "Stop seeding: stop sharing the prepared snapshot from this page"], "disk-close": ["log-out", "Close identity"],
         pause: ["pause", "Pause"], reset: ["rotate-cw", "Reset"],
         "save-state": ["file-down", "Save state"], "load-state": ["folder-open", "Load state"],
         "cancel-state": ["x", "Cancel operation"], ctrlaltdel: ["keyboard", "Ctrl+Alt+Del"],
