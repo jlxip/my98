@@ -24,5 +24,34 @@ try{for(const [name,type,opts]of[['chromium',chromium,browserOptions('chromium')
  const tracker2=Object.create(Tracker.prototype);Object.assign(tracker2,{destroyed:false,reconnecting:false,socket:{connected:true},_ordinaryBackup(){throw Error('connected peer must not start backup');}});const winner=new E();tracker2._armEarlyFallback(winner);winner.connected=true;winner.emit('connect');assert(!tracker2._earlyFallbackJob,'winning fast connection cancels backup timer');
  const tracker3=Object.create(Tracker.prototype);Object.assign(tracker3,{destroyed:false,reconnecting:false,socket:{connected:true},_ordinaryBackup(){throw Error('destroyed tracker must not start backup');}});tracker3._armEarlyFallback(new E());tracker3.destroyed=true;tracker3._cancelEarlyFallback();await sleep(1600);assert(!tracker3._earlyFallbackJob,'tracker destruction cancels all pending backup work');
  const delivery=Object.create(Tracker.prototype);let delivered=0;Object.assign(delivery,{destroyed:false,client:{emit(){delivered++;}}});const waiting=new E();waiting.connected=false;waiting.destroy=()=>{waiting.destroyed=true;waiting.emit('close');};delivery._deliverPeerWhenConnected(waiting);assert(delivered===0&&delivery._pendingPeerDeliveries.size===1,'unconnected peer is owned but not delivered');waiting.connected=true;waiting.emit('connect');assert(delivered===1&&delivery._pendingPeerDeliveries.size===0,'connected peer delivery releases pending ownership');const doomed=new E();doomed.destroy=()=>{doomed.destroyed=true;doomed.emit('close');};delivery._deliverPeerWhenConnected(doomed);delivery.destroyed=true;delivery._cancelPeerDeliveries();assert(doomed.destroyed&&delivery._pendingPeerDeliveries.size===0,'tracker shutdown owns and closes unconnected delivery');
- return{earlyDoesNotFakeComplete:true,singleSignal:true,hostFallback:true,tcpFallback:true,completeRace:true,signalCancellation:true,lateStun:true,independentBackup:true,boundedBackup:true,winnerCancellation:true,trackerCancellation:true,deferredPeerDelivery:true,pendingDeliveryOwnership:true,pendingDeliveryCancellation:true};
+ // An internal RTC failure must finish the real stream lifecycle, not just
+ // close the native peer. Discovery releases ownership on the stream's close.
+ const pool={pending:new Set(),connected:new Set(),failed:new Map(),trackers:new Set()};
+ const client=new E();Object.assign(client,{_rtcConfig:{iceServers:[]},_defaultAnnounceOpts:()=>({numwant:3})});
+ let recovery=0;const lifecycle=Object.create(Tracker.prototype);
+ Object.assign(lifecycle,{destroyed:false,reconnecting:false,_stopped:false,_recoveryAttempts:0,socket:{connected:true},client,_discovery:pool,announce(){recovery++;}});pool.trackers.add(lifecycle);
+ const failed=lifecycle._createPeer({initiator:false});failed.id='ab'.repeat(20);let closed=0,errors=[];
+ failed.on('close',()=>closed++);failed.on('error',error=>errors.push(error));failed.emit('connect');
+ const survivor=lifecycle._createPeer();survivor.emit('connect');
+ const stale=[lifecycle._createPeer(),lifecycle._createPeer()];
+ const iceError=Object.assign(Error('Injected ICE failure'),{code:'ERR_ICE_CONNECTION_FAILURE'});
+ failed.__destroy(iceError);failed.__destroy(Error('Repeated failure'));
+ await sleep(50);
+ assert(pool.connected.has(survivor)&&stale.every(peer=>!peer.destroyed)&&recovery===0,'A surviving connection must preserve pending discovery');
+ survivor.destroy();await sleep(300);
+ assert(failed.destroyed&&closed===1&&errors.length===1&&errors[0]===iceError,'RTC failure must emit one original error and one stream close');
+ assert(stale.every(peer=>peer.destroyed),'Losing the last wire must cancel stale pending offers');
+ assert(pool.connected.size===0&&pool.pending.size===0&&recovery===1,'Failed connection must release discovery and permit recovery');
+ lifecycle.destroyed=true;clearTimeout(lifecycle._recoveryTimer);
+ const blocked=new Peer({initiator:false,trickle:false,config:{iceServers:[]}});let blockedClose=0,blockedErrors=[];
+ blocked.on('error',error=>blockedErrors.push(error));blocked.on('close',()=>blockedClose++);
+ blocked.write(new Uint8Array([1,2,3]));await sleep(10);assert(typeof blocked._cb==='function','Fixture must hold a write before connect');
+ const blockedError=Error('Failed with pending write');blocked.__destroy(blockedError);await sleep(50);
+ assert(blocked.destroyed&&blockedClose===1&&blockedErrors.length===1&&blockedErrors[0]===blockedError&&!blocked._cb,'Destroy must release the pending write and close once');
+ const throwing=new Peer({initiator:false,trickle:false,config:{iceServers:[]}});let throwingClose=0,throwingErrors=[];
+ throwing.on('error',error=>throwingErrors.push(error));throwing.on('close',()=>throwingClose++);
+ throwing._connected=true;throwing._channel={readyState:'open',send(){throw Error('Closed during send');},close(){this.readyState='closed';}};
+ throwing.write(new Uint8Array([4]));await sleep(50);
+ assert(throwing.destroyed&&throwingClose===1&&throwingErrors.length===1&&throwingErrors[0].code==='ERR_DATA_CHANNEL','A synchronous send failure must finish the active write and close');
+ return{earlyDoesNotFakeComplete:true,singleSignal:true,hostFallback:true,tcpFallback:true,completeRace:true,signalCancellation:true,lateStun:true,independentBackup:true,boundedBackup:true,winnerCancellation:true,trackerCancellation:true,deferredPeerDelivery:true,pendingDeliveryOwnership:true,pendingDeliveryCancellation:true,rtcClose:true,discoveryReleased:true,pendingWriteClose:true,sendErrorClose:true};
  });results.push({browser:name,...result});console.log(JSON.stringify(results.at(-1)));await writeFile(new URL('unit-results.json',out),JSON.stringify(results,null,2));}finally{await b.close();}}}finally{server.closeAllConnections();await new Promise(r=>server.close(r));}

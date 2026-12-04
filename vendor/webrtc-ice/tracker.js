@@ -18,10 +18,14 @@ const RECONNECT_MAXIMUM = 60 * 60 * 1000
 const RECONNECT_VARIANCE = 5 * 60 * 1000
 const OFFER_TIMEOUT = 50 * 1000
 const DISCOVERY_FANOUT = 3
-const MAX_PENDING_PEERS = 12
+const MAX_RTC_PEERS = 12
+// RTC sockets belong to the whole page, not to an individual torrent. WebKit
+// evicts established sockets at 256; several torrents must not multiply budgets.
+const rtcPeers = new Set()
+const waitingTrackers = new Set()
 const FAILED_PEER_COOLDOWN = 15 * 1000
-// A tracker Client belongs to one torrent. Share negotiation/failure budgets
-// across its tracker URLs, without sharing state between publications.
+// Tracker URLs share failure and ownership state within one torrent.
+// Only the RTC resource cap spans different clients and publications.
 const discoveryPools = new WeakMap()
 
 class WebSocketTracker extends Tracker {
@@ -50,15 +54,16 @@ class WebSocketTracker extends Tracker {
     this._openSocket()
   }
 
-  announce (opts) {
+  announce (opts, recovery = false) {
     if (this.destroyed || this.reconnecting) return
     if (!this.socket.connected) {
       this.socket.once('connect', () => {
-        this.announce(opts)
+        this.announce(opts, recovery)
       })
       return
     }
 
+    this._lastAnnounceLeft = opts.left
     const params = Object.assign({}, opts, {
       action: 'announce',
       info_hash: this.client._infoHashBinary,
@@ -73,7 +78,8 @@ class WebSocketTracker extends Tracker {
       // Limit the number of offers that are generated, since it can be slow
       const numwant = Math.min(opts.numwant, 5)
 
-      this._generateOffers(numwant, offers => {
+      this._generateOffers(numwant, (offers, capacityBlocked) => {
+        if (recovery && capacityBlocked) this._recoveryAttempts = Math.max(0, this._recoveryAttempts - 1)
         params.numwant = offers.length
         params.offers = offers
         this._send(params)
@@ -105,6 +111,7 @@ class WebSocketTracker extends Tracker {
     // A disconnected tracker is already marked destroyed while its retry is
     // pending. Explicit shutdown must still cancel that retry permanently.
     this._stopped = true
+    waitingTrackers.delete(this)
     this._discovery.trackers.delete(this)
     this.reconnecting = false
     clearTimeout(this.reconnectTimer)
@@ -316,6 +323,14 @@ class WebSocketTracker extends Tracker {
       this.client.emit('update', response)
     }
 
+    // An ACK listing only this seed has no recipient for its outgoing offers.
+    // Keeping those sockets until OFFER_TIMEOUT can starve other publications.
+    if (this._lastAnnounceLeft === 0 && data.complete === 1 && data.incomplete === 0) {
+      for (const pending of Object.values(this.peers || {})) {
+        if (!pending.id) pending.destroy()
+      }
+    }
+
     let peer
     if (data.offer && data.peer_id) {
       debug('creating peer (from remote offer)')
@@ -413,16 +428,19 @@ class WebSocketTracker extends Tracker {
 
   _generateOffers (numwant, cb, options = {}) {
     const offers = []
-    let pending = 0, generating = true, finished = false
+    let pending = 0, generating = true, finished = false, capacityBlocked = false
     const checkDone = () => {
       if (!generating && !pending && !finished) {
         finished = true
-        cb(offers)
+        cb(offers, capacityBlocked)
       }
     }
     for (let i = 0; i < numwant; ++i) {
       const peer = this._createPeer({initiator: true, ...options})
-      if (!peer) break
+      if (!peer) {
+        capacityBlocked = i === 0
+        break
+      }
       const offerId = arr2hex(randomBytes(20))
       this.peers[offerId] = peer
       pending++
@@ -475,7 +493,7 @@ class WebSocketTracker extends Tracker {
       this._recoveryTimer = null
       if (this.destroyed || this.reconnecting || this._stopped || this._discovery.connected.size) return
       this._recoveryAttempts++
-      this.announce({...this.client._defaultAnnounceOpts(), event: undefined, numwant: DISCOVERY_FANOUT})
+      this.announce({...this.client._defaultAnnounceOpts(), event: undefined, numwant: DISCOVERY_FANOUT}, true)
     }, 250)
     this._recoveryTimer.unref?.()
   }
@@ -552,9 +570,11 @@ class WebSocketTracker extends Tracker {
     const pool = this._discovery
     // Leave room for incoming offers from another peer instead of allowing
     // unanswered outgoing offers to occupy every negotiation slot.
-    const limit = opts?.initiator ? MAX_PENDING_PEERS - 2 : MAX_PENDING_PEERS
-    if (pool.pending.size >= limit) return null
-
+    const limit = opts?.initiator ? MAX_RTC_PEERS - 2 : MAX_RTC_PEERS
+    if (rtcPeers.size >= limit) {
+      waitingTrackers.add(this)
+      return null
+    }
     opts = Object.assign({
       trickle: false,
       earlySignal: !this._earlyFallbackUsed,
@@ -563,11 +583,23 @@ class WebSocketTracker extends Tracker {
     }, opts)
 
     const peer = new Peer(opts)
+    rtcPeers.add(peer)
     pool.pending.add(peer)
     let connected = false
     peer.once('close', () => {
+      rtcPeers.delete(peer)
       pool.pending.delete(peer)
       pool.connected.delete(peer)
+      // Once the last working connection is lost, old unanswered offers must
+      // not occupy the entire negotiation budget until their 50s timeout.
+      if (connected && !pool.connected.size) {
+        for (const pending of [...pool.pending]) pending.destroy()
+      }
+      // A component blocked by another torrent's budget needs a new announce
+      // when capacity returns, rather than waiting for its tracker interval.
+      const waiting = [...waitingTrackers]
+      waitingTrackers.clear()
+      for (const tracker of waiting) tracker._queueDiscovery()
       if (this.destroyed || this._stopped) return
       if (!connected && peer.id) {
         pool.failed.delete(peer.id)
@@ -596,8 +628,14 @@ class WebSocketTracker extends Tracker {
       connected = true
       pool.pending.delete(peer)
       pool.connected.add(peer)
+      // Once a route works, unanswered outgoing offers only hold sockets and
+      // delay other components. Keep identified negotiations and incoming offers.
+      for (const pending of [...pool.pending]) {
+        if (pending.initiator && !pending.id) pending.destroy()
+      }
       pool.failed.delete(peer.id)
       for (const tracker of pool.trackers) {
+        waitingTrackers.delete(tracker)
         clearTimeout(tracker._recoveryTimer)
         tracker._recoveryTimer = null
         tracker._recoveryAttempts = 0

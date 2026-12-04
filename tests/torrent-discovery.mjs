@@ -14,7 +14,7 @@ const root=resolve('.'),out=resolve('build/torrent-discovery-test');await mkdir(
 const fakePeer=`import {EventEmitter} from 'events';
 export default class Peer extends EventEmitter {
  static instances=[];
- constructor(opts={}){super();this.opts=opts;this.destroyed=false;this.connected=false;Peer.instances.push(this);
+ constructor(opts={}){super();this.opts=opts;this.initiator=!!opts.initiator;this.destroyed=false;this.connected=false;Peer.instances.push(this);
   queueMicrotask(()=>{if(!this.destroyed&&!Peer.silent)this.emit('signal',{type:'offer',sdp:'fixture'});});}
  signal(data){this.signalled=data;setTimeout(()=>{if(this.destroyed)return;
   if(data.fail){this.emit('error',Error('ICE failed'));this.destroy();}
@@ -71,18 +71,42 @@ try{for(const [name,type]of Object.entries({chromium,firefox,webkit})){
     // Silent candidates across three trackers cannot exceed a shared handshake
     // budget; cancelling them cannot resurrect discovery or hang offer generation.
     Peer.silent=true;const c2=client('z'),group=[add(c2),add(c2),add(c2)];await until(()=>group.every(t=>t.socket.connected),'budget sockets ready');
+    const other=add(client('y'));await until(()=>other.socket.connected,'other torrent socket ready');
+    const existing=Peer.instances.filter(p=>!p.destroyed).length;
     let completed=0;for(const t of group)t._generateOffers(8,()=>completed++);
-    check(group[0]._discovery.pending.size===10,'outgoing offers leave two incoming slots across all tracker URLs');
-    for(let i=0;i<2;i++){const p=group[0]._createPeer();check(p,'incoming offer can bypass saturated outgoing discovery');group[0]._deliverPeerWhenConnected(p);}
-    check(group[0]._discovery.pending.size===12&&!group[1]._createPeer(),'all tracker URLs share the twelve-handshake cap');
+    check(group[0]._discovery.pending.size===10-existing,'established peers count towards the global outgoing budget');
+    let wakeups=0;other.announce=()=>{wakeups++;};
+    check(!other._createPeer({initiator:true}),'another torrent/client cannot multiply the outgoing budget');
+    const incoming=other._createPeer();check(incoming,'incoming slot remains available to another torrent');other._deliverPeerWhenConnected(incoming);
+    const incoming2=group[0]._createPeer();check(incoming2,'second global incoming slot is reserved');group[0]._deliverPeerWhenConnected(incoming2);
+    check(Peer.instances.filter(p=>!p.destroyed).length===12&&!group[1]._createPeer(),'pending and connected peers across all clients share twelve slots');
+    check(live.connected&&!live.destroyed,'saturating another torrent must retain the working peer');
+    const deferred=add(client('d'));await until(()=>deferred.socket.connected,'deferred tracker ready');deferred._recoveryAttempts=1;
+    deferred.announce({numwant:3},true);check(deferred._recoveryAttempts===0,'waiting for capacity must not spend a failed-network retry');
+    deferred.announce({numwant:3},true);check(deferred._recoveryAttempts===0,'capacity deferral cannot underflow a reset retry budget');deferred.destroy();
     for(const t of group)t.destroy();await sleep(300);
     check(completed===3&&group[0]._discovery.pending.size===0,'close before SDP settles every offer batch');
-    check(group.every(t=>!t._recoveryTimer),'explicit stop leaves no recovery timers');Peer.silent=false;
+    check(wakeups>0,'released slots must wake a blocked torrent without waiting for the tracker interval');
+    check(group.every(t=>!t._recoveryTimer),'explicit stop leaves no recovery timers');
+    other.destroy();Peer.silent=false;
     // Persistent failure spends only two immediate recovery announcements.
     const dead=add(client('q'));await until(()=>dead.socket.connected,'dead socket ready');let sends=0;const send=dead._send.bind(dead);dead._send=v=>{if(v.offers?.length)sends++;send(v);};
     dead.announce({numwant:1});await until(()=>dead._recoveryAttempts===2,'bounded recovery rounds');await sleep(350);
     check(sends===3,'initial request plus two recovery rounds');dead.destroy();
-    return {sharedBudget:12,incomingReserved:2,quarantine:true,expiry:true,perTorrentIsolation:true,failureRecovery:true,healthyPreserved:true,partialOfferCancellation:true,boundedRecovery:true};
+    const prune=add(client('r'));await until(()=>prune.socket.connected,'pruning tracker ready');
+    const winner=prune._createPeer(),unanswered=prune._createPeer({initiator:true}),identified=prune._createPeer({initiator:true}),incomingPending=prune._createPeer();
+    identified.id='61'.repeat(20);winner.connected=true;winner.emit('connect');
+    check(unanswered.destroyed,'a working route releases unanswered outgoing offers for other components');
+    check(!identified.destroyed&&!incomingPending.destroyed,'identified negotiations and incoming offers survive');
+    for(const peer of [winner,unanswered,identified,incomingPending])peer.destroy();prune.destroy();
+    const alone=add(client('s'));await until(()=>alone.socket.connected,'idle publisher tracker ready');alone.announce({numwant:0,left:0});
+    const established=alone._createPeer();established.connected=true;established.emit('connect');Peer.silent=true;
+    let idleBatch=0;alone._generateOffers(3,()=>idleBatch++);const idleOffers=Object.values(alone.peers);idleOffers[0].id='69'.repeat(20);
+    alone._onAnnounceResponse({info_hash:'s'.repeat(20),complete:1,incomplete:0});
+    check(idleOffers.slice(1).every(p=>p.destroyed)&&idleBatch===0,'a solitary seed must release unmatched outgoing offers');
+    check(!established.destroyed&&!idleOffers[0].destroyed,'empty-swarm ACK must retain established and identified connections');
+    idleOffers[0].destroy();check(idleBatch===1,'releasing idle offers must finish the offer batch');established.destroy();alone.destroy();Peer.silent=false;
+    return {idleSeedOffersReleased:true,unansweredOfferPruned:true,identifiedOfferPreserved:true,globalBudget:12,connectedBudget:true,crossClientBudget:true,budgetWakeup:true,sharedBudget:12,incomingReserved:2,quarantine:true,expiry:true,perTorrentIsolation:true,failureRecovery:true,healthyPreserved:true,partialOfferCancellation:true,boundedRecovery:true};
    }finally{for(const t of trackers)t.destroy();for(const p of Peer.instances)p.destroy();}
   },url.replace('http:','ws:')+'/tracker');
   results.push({browser:name,...policy});console.log(JSON.stringify(results.at(-1)));

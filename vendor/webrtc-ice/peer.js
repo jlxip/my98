@@ -312,8 +312,14 @@ class Peer extends Duplex {
   }
 
   __destroy (err) {
-    this.end()
-    this._destroy(() => {}, err)
+    this.destroy(err)
+  }
+
+  _predestroy () {
+    const cb = this._cb
+    this._cb = null
+    this._chunk = null
+    if (cb) cb(null)
   }
 
   _destroy (cb, err) {
@@ -429,7 +435,7 @@ class Peer extends Duplex {
       try {
         this.send(chunk)
       } catch (err) {
-        return this.__destroy(errCode(err, 'ERR_DATA_CHANNEL'))
+        return cb(errCode(err, 'ERR_DATA_CHANNEL'))
       }
       if (this._channel.bufferedAmount > MAX_BUFFERED_AMOUNT) {
         this._debug('start backpressure: bufferedAmount %d', this._channel.bufferedAmount)

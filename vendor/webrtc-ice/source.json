@@ -1,5 +1,5 @@
 {
-  "purpose": "Early SDP signaling with independent ordinary ICE backup, bounded peer delivery, shared candidate budgets and failed-peer recovery, and shared-socket reconnection/lifecycle recovery. Review upstream source when upgrading dependencies. Download-only torrents never upload payload or metadata and leave discovery when complete.",
+  "purpose": "Early SDP signaling with independent ordinary ICE backup, bounded peer delivery, a page-wide RTC budget including established peers and failed-peer recovery, and shared-socket reconnection/lifecycle recovery. Review upstream source when upgrading dependencies. Download-only torrents never upload payload or metadata and leave discovery when complete. RTC failures use stream destruction and release pending writes so close-driven discovery can recover. Losing the last established channel cancels stale pending offers before fresh discovery. A working route releases unanswered outgoing offers; capacity deferral preserves the network retry budget. A solitary-seed tracker ACK releases unmatched offers.",
   "sources": [
     {
       "package": "@thaunknown/simple-peer",
