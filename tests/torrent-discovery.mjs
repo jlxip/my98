@@ -35,7 +35,9 @@ const server=createServer(async(req,res)=>{
  res.end(req.url.endsWith('.js')?await readFile(out+req.url):'<!doctype html><title>Cold peer discovery regression</title>');
 });
 const ws=new WebSocketServer({server});let announces=[];
-ws.on('connection',socket=>socket.on('message',async bytes=>{
+ws.on('connection',(socket,request)=>{
+ if(request.url==='/unavailable'){socket.close(1013,'Tracker unavailable');return;}
+ socket.on('message',async bytes=>{
  const m=JSON.parse(bytes);if(m.action!=='announce'||!m.offers?.length)return;
  announces.push(m);
  {
@@ -43,7 +45,7 @@ ws.on('connection',socket=>socket.on('message',async bytes=>{
   for(const [i,o]of m.offers.entries())socket.send(JSON.stringify({action:'announce',info_hash:m.info_hash,offer_id:o.offer_id,
    peer_id:(m.info_hash==='a'.repeat(20)&&round>2&&i===1?'g':'b').repeat(20),answer:{type:'answer',fail:!(m.info_hash==='a'.repeat(20)&&round>2&&i===1)}}));
  }
-}));
+});});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));const url='http://127.0.0.1:'+server.address().port,results=[];
 try{for(const [name,type]of Object.entries({chromium,firefox,webkit})){
  const browser=await type.launch(browserOptions(name));try{
@@ -53,10 +55,13 @@ try{for(const [name,type]of Object.entries({chromium,firefox,webkit})){
    const check=(v,m)=>{if(!v)throw Error(m);},sleep=ms=>new Promise(r=>setTimeout(r,ms));
    const until=async(fn,label)=>{const end=performance.now()+4000;while(!fn()&&performance.now()<end)await sleep(10);check(fn(),label);};
    const clients=[],trackers=[],delivered=[];
-   const client=hash=>{const c=new EventEmitter();Object.assign(c,{_infoHashBinary:hash.repeat(20),_peerIdBinary:'p'.repeat(20),_defaultAnnounceOpts:()=>({numwant:3})});c.on('warning',()=>{});c.on('peer',p=>delivered.push(p));clients.push(c);return c;};
+   const client=hash=>{const c=new EventEmitter();Object.assign(c,{_infoHashBinary:hash.repeat(20),_peerIdBinary:'p'.repeat(20),_defaultAnnounceOpts:()=>({numwant:1})});c.on('warning',()=>{});c.on('peer',p=>delivered.push(p));clients.push(c);return c;};
    const add=c=>{const t=new Tracker(c,trackerURL);trackers.push(t);return t;};
    try{
-    const c=client('a'),a=add(c),b=add(c);a.announce({event:'started',numwant:3});b.announce({event:'started',numwant:3});
+    const c=client('a'),a=add(c),b=add(c);
+    const unavailable=new Tracker(c,trackerURL.replace('/tracker','/unavailable'));trackers.push(unavailable);
+    unavailable.announce({event:'started',numwant:1});
+    a.announce({event:'started',numwant:1});b.announce({event:'started',numwant:1});
     await until(()=>delivered.some(p=>p.id==='67'.repeat(20)),'fresh peer must recover repeated ICE failure');
     check(a._discovery===b._discovery,'trackers share one torrent budget');
     check(a._discovery.failed.has('62'.repeat(20)),'failed ID is quarantined');
@@ -106,9 +111,13 @@ try{for(const [name,type]of Object.entries({chromium,firefox,webkit})){
     check(idleOffers.slice(1).every(p=>p.destroyed)&&idleBatch===0,'a solitary seed must release unmatched outgoing offers');
     check(!established.destroyed&&!idleOffers[0].destroyed,'empty-swarm ACK must retain established and identified connections');
     idleOffers[0].destroy();check(idleBatch===1,'releasing idle offers must finish the offer batch');established.destroy();alone.destroy();Peer.silent=false;
-    return {idleSeedOffersReleased:true,unansweredOfferPruned:true,identifiedOfferPreserved:true,globalBudget:12,connectedBudget:true,crossClientBudget:true,budgetWakeup:true,sharedBudget:12,incomingReserved:2,quarantine:true,expiry:true,perTorrentIsolation:true,failureRecovery:true,healthyPreserved:true,partialOfferCancellation:true,boundedRecovery:true};
+    return {initialSingleOffer:true,unavailableTrackerIgnored:true,recoveryFanout:3,idleSeedOffersReleased:true,unansweredOfferPruned:true,identifiedOfferPreserved:true,globalBudget:12,connectedBudget:true,crossClientBudget:true,budgetWakeup:true,sharedBudget:12,incomingReserved:2,quarantine:true,expiry:true,perTorrentIsolation:true,failureRecovery:true,healthyPreserved:true,partialOfferCancellation:true,boundedRecovery:true};
    }finally{for(const t of trackers)t.destroy();for(const p of Peer.instances)p.destroy();}
   },url.replace('http:','ws:')+'/tracker');
+  const rounds=announces.filter(m=>m.info_hash==='a'.repeat(20));
+  assert.equal(rounds.filter(m=>m.event==='started').length,2,'both available trackers start despite another tracker being unavailable');
+  assert(rounds.filter(m=>m.event==='started').every(m=>m.offers.length===1),'initial requests contain one offer');
+  assert(rounds.some(m=>m.event!=='started'&&m.offers.length===3),'failed initial peers expand recovery to three offers');
   results.push({browser:name,...policy});console.log(JSON.stringify(results.at(-1)));
   await writeFile(out+'/results.json',JSON.stringify(results,null,2)+'\n');
  }finally{await browser.close();for(const s of ws.clients)s.terminate();}}

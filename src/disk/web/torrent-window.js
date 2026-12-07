@@ -200,7 +200,9 @@ export class WindowTorrents {
                     destroy(callback){this.close(callback);}
                 }
                 try {
-                    probe=client.add(hash,{uploads:this.seeding?undefined:false,announce:this.sources.trackers,getAnnounceOpts:()=>({numwant:this.seeding?1:3}),urlList:[],store:kind==="catalog"?CatalogStore:Store,storeCacheSlots:0,deselect:true,skipVerify:false,destroyStoreOnDestroy:false});
+                    // Keep initial offers narrow across components; the tracker
+                    // widens discovery separately when a route fails or is lost.
+                    probe=client.add(hash,{uploads:this.seeding?undefined:false,announce:this.sources.trackers,getAnnounceOpts:()=>({numwant:1}),urlList:[],store:kind==="catalog"?CatalogStore:Store,storeCacheSlots:0,deselect:true,skipVerify:false,destroyStoreOnDestroy:false});
                     probe.once("error",finish(reject));
                     probe.once("metadata",()=>{void verifyMetadata(new Uint8Array(probe.metadata),hash,kind).then(value=>{
                         if(this.closed || epoch!==this.epoch)throw fail("CANCELLED","Metadata lookup cancelled");
@@ -232,7 +234,7 @@ export class WindowTorrents {
             const torrent=adopted||client.add(parsed.metadata,{uploads:this.seeding?undefined:false,announce:this.sources.trackers,
                 // Only configured WebRTC peers and verified cache provide bytes.
                 urlList:[],
-                getAnnounceOpts:()=>({numwant:this.seeding?1:3}),
+                getAnnounceOpts:()=>({numwant:1}),
                 store:this.store,storeOpts:{ramBytes:2*1024*1024},storeCacheSlots:0,
                 deselect:true,skipVerify:false,
                 // A state is consumed immediately: verify its persistent cache
