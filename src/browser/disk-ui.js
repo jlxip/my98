@@ -239,11 +239,15 @@ export function setupDisk(host) {
             } finally {readKey="";}
         });
     };
-    const confirmReplacement=()=>session.selectedSlot==='hdb'&&session.selectedDescription?confirm('Replace Disk 2?','Close Windows and replace Disk 2? Its pending changes will be lost.','Replace disk'):Promise.resolve(true);
+    const confirmReplacement=()=>{
+        if(!session.selectedDescription)return Promise.resolve(true);
+        const name=session.selectedSlot==='hdb'?'Disk 2':'Disk 1';
+        return confirm(`Replace ${name}?`,`Close Windows and replace ${name}? Its pending changes will be lost.`,'Replace disk');
+    };
     $("create").onclick=()=>run("Choosing image…",async()=>{
         const [file]=await host.pickFiles();if(!file)return;
         if(!await confirmReplacement())return;
-        capturing=true;syncControls(true);const description=await session.createFromImage(file);if(description.download)download(description.download);else message("Disk ready. Select Boot to start Windows.");
+        capturing=true;syncControls(true);const description=await session.createFromImage(file);diskProgress.delete(session.selectedSlot);if(description.download)download(description.download);else message("Disk ready. Select Boot to start Windows.");
     });
     $("relay-key").onclick=()=>run("Copying relay public key…",async()=>{
         const publicKey=await session.client.relayPublicKey();
@@ -277,7 +281,7 @@ export function setupDisk(host) {
     $("open").onclick=()=>run("Opening encrypted disk…",async()=>{
         const [file]=await host.pickFiles();if(!file)return;
         if(!await confirmReplacement())return;
-        await session.open(file);message("Header authenticated. Disk data will be read and verified on demand.");
+        await session.open(file);diskProgress.delete(session.selectedSlot);message("Header authenticated. Disk data will be read and verified on demand.");
     });
     async function boot(analyze = false) {
         message("Booting encrypted disk…");

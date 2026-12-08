@@ -69,6 +69,7 @@ site-test: site
 	node scripts/run-browser-test.mjs tests/pages/state-api.mjs
 	node scripts/run-browser-test.mjs tests/pages/two-disks.mjs
 	node scripts/run-browser-test.mjs tests/pages/two-disks-ui.mjs
+	node scripts/run-browser-test.mjs tests/pages/local-disk.mjs
 	node scripts/run-browser-test.mjs tests/pages/two-disks-remote.mjs
 	node scripts/run-browser-test.mjs tests/pages/two-disks-memory.mjs
 	node scripts/run-browser-test.mjs tests/pages/state-large.mjs
@@ -109,6 +110,7 @@ state-test: site
 	node scripts/run-browser-test.mjs tests/pages/state-api.mjs
 	node scripts/run-browser-test.mjs tests/pages/two-disks.mjs
 	node scripts/run-browser-test.mjs tests/pages/two-disks-ui.mjs
+	node scripts/run-browser-test.mjs tests/pages/local-disk.mjs
 	node scripts/run-browser-test.mjs tests/pages/two-disks-remote.mjs
 	node scripts/run-browser-test.mjs tests/pages/two-disks-memory.mjs
 	node scripts/run-browser-test.mjs tests/pages/state-large.mjs

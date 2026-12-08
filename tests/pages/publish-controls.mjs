@@ -26,7 +26,10 @@ try{for(const [name,engine] of Object.entries({chromium,firefox,webkit}).filter(
   for(const width of [1280,390,320]){
    await page.setViewportSize({width,height:900});await page.locator('#disk-menu-trigger').focus();await page.keyboard.press('ArrowDown');
    assert.equal(await page.locator('#disk-menu-trigger').getAttribute('aria-expanded'),'true');
-   assert.equal(await page.locator('#disk-menu-trigger').getAttribute('aria-activedescendant'),'disk-publish');
+   for(const id of ['disk-open','disk-create','disk-publish']){
+    assert.equal(await page.locator('#disk-menu-trigger').getAttribute('aria-activedescendant'),id);
+    if(id!=='disk-publish')await page.keyboard.press('ArrowDown');
+   }
    const rect=await page.locator('#disk-menu-disk [data-popover]').boundingBox();assert(rect&&rect.x>=0&&rect.x+rect.width<=width+1,JSON.stringify({width,rect}));
    await page.screenshot({path:output+'/'+name+'-'+width+'.png'});
    await page.keyboard.press('Escape');assert.equal(await page.locator('#disk-menu-trigger').getAttribute('aria-expanded'),'false');

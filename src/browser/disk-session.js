@@ -96,14 +96,14 @@ export class DiskSession {
         try {
             const description=await this.client.commitDisk(candidate.token);
             if(this.active){this.adapter?.dispose();this.adapter=undefined;await this.host.close();}
-            this.description=description;this.active=false;this.prepared=false;this.loadProfiles=[];this.usedForVm=false;
+            this.description=description;this.active=false;this.prepared=false;this.loadProfiles=[];this.usedForVm=false;this.publication=undefined;
             return this.selectedDescription;
         }finally{await this.client.discardDisk(candidate.token);}
     }
     async createFromImage(file) {
-        this.publication=undefined;
         if(this.selectedSlot==='hdb'||this.description)return this.changeDisk('create',{file});
         this.description=await this.client.createFromImage(file);
+        this.publication=undefined;
         return this.description;
     }
     async createEmpty(sizeBytes) {
@@ -113,10 +113,10 @@ export class DiskSession {
         return this.description;
     }
     async open(file) {
-        this.publication=undefined;
-        this.loadProfiles=[];
         if(this.selectedSlot==='hdb'||this.description)return this.changeDisk('open',{file});
         this.description=await this.client.open(file);
+        this.publication=undefined;
+        this.loadProfiles=[];
         this.prepared=false;
         return this.description;
     }

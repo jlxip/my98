@@ -143,7 +143,9 @@ for(const [name, type] of Object.entries({chromium, webkit})) {
         assert.equal(downloads.length,1);
         assert.equal(await page.locator("#disk-empty-form").isVisible(),false);
         assert.equal(await page.locator("#disk-empty").isDisabled(),true);
-        assert.equal(await page.locator("#disk-create").isDisabled(),true);
+        // An idle owner can replace Disk 1 from an image or encrypted file.
+        for(const id of ["disk-create","disk-open"])
+            assert.equal(await page.locator("#"+id).isEnabled(),true);
         assert.equal(await page.locator("#session").isVisible(),false);
         await page.screenshot({path:`${output}/${name}-created.png`,fullPage:true});
         await autoConfirm(page);
