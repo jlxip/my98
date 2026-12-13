@@ -11,7 +11,7 @@ try{for(const [name,engine] of Object.entries({chromium,firefox,webkit}).filter(
  const browser=await engine.launch(browserOptions(name));
  try{
   const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(String(e)));
-  await page.route('**/src/disk/web/**',async route=>{const path=new URL(route.request().url()).pathname;await route.fulfill({body:await readFile(resolve('.'+path)),contentType:'text/javascript'});});
+  await page.route(/\/(?:src\/disk\/web|vendor\/feedtorrent\/client)\/.*\.js$/,async route=>{const path=new URL(route.request().url()).pathname;await route.fulfill({body:await readFile(resolve('.'+path)),contentType:'text/javascript'});});
   await page.goto(server.url);await page.waitForFunction(()=>!document.body.inert);
   const checks=await page.evaluate(async()=>{
    const {Slop86Disk}=await import('/build/disk/web/client.js');

@@ -1,5 +1,5 @@
 /** Worker-side publication verification and encrypted sources for the Rust Vault. */
-import {openTorrentDatabase} from "./torrent-store.js";
+import {storage} from "./torrent-store.js";
 import {resolveRecord,boundedBytes,watchRecord} from "./torrent-records.js";
 import {verifyMetadata,verifyCatalogItem,verifyCatalogSource,infoHash,unhex,verifyRecord} from "./torrent-protocol.js";
 import {torrentSources} from "./torrent-sources.js";
@@ -20,18 +20,7 @@ function discoverRecord(publicKey,sources,verifySignature,options) {
     void first.catch(()=>{});void settled.catch(()=>{});
     return {first,settled};
 }
-async function metadataCache(hash,value) {
-    const db=await openTorrentDatabase();
-    try {
-        return await new Promise((resolve,reject)=>{
-            const tx=db.transaction(["metadata"],value?"readwrite":"readonly");let result;
-            const store=tx.objectStore("metadata"),request=value?store.put({hash,data:value}):store.get(hash);
-            request.onsuccess=()=>{result=value||request.result?.data;};
-            tx.oncomplete=()=>resolve(result);
-            tx.onabort=()=>reject(fail(tx.error?.name==="QuotaExceededError"?"STORAGE_FULL":"STORAGE_ERROR","Could not access torrent metadata storage"));
-        });
-    } finally {db.close();}
-}
+const metadataCache=storage.metadata;
 
 export class RemotePublication {
     static async open(io,{publicKey,descriptorInfoHash,owner,sources,prefetchScope="disk",verifySignature,signal,onDiscovery=()=>{},waitForFinal=false,selectedRecord}) {

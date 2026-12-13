@@ -55,5 +55,6 @@
   "src/browser/publication-controls.js": "src/browser/publication-controls.js",
   "src/browser/ui-dialogs.js": "src/browser/ui-dialogs.js",
   "src/browser/ui-help.js": "src/browser/ui-help.js",
-  "vendor/basecoat-1.0.2/popover.min.js": "vendor/basecoat-1.0.2/popover.min.js"
+  "vendor/basecoat-1.0.2/popover.min.js": "vendor/basecoat-1.0.2/popover.min.js",
+  "licenses/feedtorrent.txt": "vendor/feedtorrent/LICENSE"
 }

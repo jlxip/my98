@@ -156,7 +156,7 @@ test('controlled separated ranges complete faster with a window than one selecte
 });
 
 test('cancelling the sole startup opening aborts its discovery before adding a torrent',async()=>{
-    const transport=new WindowTorrents();let entered=false,aborted=false,added=false;
+    const transport=new WindowTorrents({storage:{metadata:async()=>undefined}});let entered=false,aborted=false,added=false;
     transport.discoverMetadata=(_hash,_kind,signal)=>new Promise((resolve,reject)=>{
         entered=true;signal.addEventListener('abort',()=>{aborted=true;reject(signal.reason);},{once:true});
     });
@@ -168,7 +168,7 @@ test('cancelling the sole startup opening aborts its discovery before adding a t
 });
 
 test('a default opening sharing the hash survives cancellation of its startup waiter',async()=>{
-    const transport=new WindowTorrents();let finish,seenSignal,added=0;
+    const transport=new WindowTorrents({storage:{metadata:async()=>undefined}});let finish,seenSignal,added=0;
     transport.discoverMetadata=(_hash,_kind,signal)=>new Promise(resolve=>{seenSignal=signal;finish=()=>resolve(new Uint8Array([1]));});
     transport.add=async()=>{added++;return {infoHash:H};};
     const controller=new AbortController(),one=transport.open({infoHash:H,kind:'profile'},controller.signal);

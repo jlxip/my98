@@ -4,7 +4,8 @@ import {createServer} from "node:http";
 import {readFile,mkdir,writeFile} from "node:fs/promises";
 import {chromium,firefox,webkit} from "playwright";
 
-const source=await readFile("src/disk/web/torrent-store.js");
+const {build}=await import("esbuild");
+const {outputFiles:[{contents:source}]}=await build({entryPoints:["src/disk/web/torrent-store.js"],bundle:true,format:"esm",write:false});
 const server=createServer((req,res)=>{
     if(req.url==="/store.js")res.writeHead(200,{"Content-Type":"text/javascript"}).end(source);
     else res.writeHead(200,{"Content-Type":"text/html"}).end("<!doctype html>");

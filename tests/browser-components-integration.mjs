@@ -8,6 +8,7 @@ import {chromium,firefox,webkit} from 'playwright';
 import {serveSite,quietAudio} from './pages/server.mjs';
 import {browserOptions} from './browser-options.mjs';
 import {coldReader} from './publishing-reader.mjs';
+import {localIce} from './local-ice.mjs';
 const root=resolve('.'),ft=resolve(process.env.MY98_FEEDTORRENT_TEST_ROOT||'build/feedtorrent');
 const output=join(root,'build/ans414-integration-'+Date.now());await mkdir(output,{recursive:true});
 process.chdir(ft);
@@ -15,23 +16,32 @@ const {dhtNetwork,startApp,wait}=await import(pathToFileURL(join(ft,'dev/tests/h
 const {signaling}=await import(pathToFileURL(join(ft,'dev/tests/webtorrent-fixture.mjs')));
 const {default:parseTorrent}=await import(pathToFileURL(join(ft,'dev/node_modules/parse-torrent/index.js')));
 const {freePort,proxy,checkSignature}=await import(pathToFileURL(join(ft,'dev/tests/dht-gateway-fixture.mjs')));
-const report=[];let net,tr,app,gateway,site,browser,diagnosticTimer,diagnostic;
-const inspect=()=>({publishing:window.publishing,sessions:window.publisher?[...publisher.torrentHost.sessions].map(([id,t])=>({id,parts:t.replicas?[...t.replicas.components]:[],nodes:t.replicas?[...t.replicas.nodes].map(([id,n])=>({id,parts:[...n.parts]})):[],wires:t.replicas?[...t.replicas.wires.values()].map(w=>({kind:w.kind,node:w.node,bytes:w.bytes,live:w.live,receipt:w.receipt})):[]})):[]});
+const report=[];let net,tr,app,gateway,site,browser,diagnosticTimer,diagnostic,ice;
+const inspect=async()=>({publishing:window.publishing,transportErrors:window.transportErrors,rtcTotal:window.testRtc?.length,rtc:await Promise.all((window.testRtc||[]).filter(pc=>pc.connectionState!=='closed').map(async pc=>({connection:pc.connectionState,ice:pc.iceConnectionState,gathering:pc.iceGatheringState,local:pc.localDescription?.sdp,remote:pc.remoteDescription?.sdp,stats:[...(await pc.getStats()).values()].filter(r=>r.type==='candidate-pair'||r.type==='local-candidate'||r.type==='remote-candidate')}))),sessions:window.publisher?[...publisher.torrentHost.sessions].map(([id,t])=>({id,opening:[...t.opening?.keys()||[]],probes:[...t.probes?.keys()||[]],torrents:t.client?.torrents.map(x=>({hash:x.infoHash,peers:x.numPeers,done:x.done,ready:x.ready,known:Object.keys(x._peers||{}),trackers:x.discovery?.tracker?._trackers?.map(tr=>({connected:tr.socket?.connected,peers:Object.keys(tr.peers||{}),waiting:tr._budgetWaiting}))})),parts:t.replicas?[...t.replicas.components]:[],nodes:t.replicas?[...t.replicas.nodes].map(([id,n])=>({id,parts:[...n.parts]})):[],wires:t.replicas?[...t.replicas.wires.values()].map(w=>({kind:w.kind,node:w.node,bytes:w.bytes,live:w.live,receipt:w.receipt})):[]})):[]});
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 try {
  net=await dhtNetwork({verify:checkSignature});await wait(()=>net.nodes.every(n=>n.nodes.toArray().length===2),'private DHT routing');
- tr=await signaling(join(output,'tls'));
+ ice=await localIce();tr=await signaling(join(output,'tls'));
  app=await startApp(join(output,'replica'),['--dht-bootstrap',net.bootstrap.map(n=>n.host+':'+n.port).join(',')],{env:tr.env});
  const port=await freePort();await app.command({type:'configure',settings:{...(await app.api()).settings,webtorrent_trackers:[tr.url],webtorrent_stun_server:'',dht_gateway:{enabled:true,allow_publish:true,listen:'127.0.0.1:'+port}}});
  gateway=await proxy(join(output,'proxy'),'http://127.0.0.1:'+port);
  const sources={gateways:[gateway.url],trackers:[tr.url]};site=await serveSite({root:join(root,'build/site'),headers:true,sources});
  for(const name of (process.env.MY98_PUBLISH_BROWSERS||'chromium,firefox,webkit').split(',')) {
+  const iceServers=name==='webkit'?ice.iceServers:[];if(name==='webkit')await app.command({type:'configure',settings:{...(await app.api()).settings,webtorrent_stun_server:ice.address}});
   browser=await ({chromium,firefox,webkit}[name]).launch(browserOptions(name));
   const context=await browser.newContext({ignoreHTTPSErrors:true});await context.addInitScript(quietAudio);
-  await context.addInitScript(()=>{const Original=RTCPeerConnection;globalThis.RTCPeerConnection=new Proxy(Original,{construct(T,args,N){args[0]={...args[0],iceServers:[]};return Reflect.construct(T,args,N);}});});
+  await context.addInitScript(iceServers=>{const Original=RTCPeerConnection;globalThis.RTCPeerConnection=new Proxy(Original,{construct(T,args,N){args[0]={...args[0],iceServers};const pc=Reflect.construct(T,args,N);(window.testRtc||=[]).push(pc);return pc;}});},iceServers);
   const page=await context.newPage();page.setDefaultTimeout(120000);let phase='publishing';const errors=[];page.on('pageerror',e=>{errors.push({message:String(e),stack:e.stack,phase});console.error(name+' page error '+JSON.stringify(errors.at(-1)));});
   await page.goto(tr.page);await page.goto(gateway.page);await page.goto(site.url);await page.waitForFunction(()=>!document.body.inert);
-  diagnosticTimer=setInterval(async()=>{try{diagnostic=await page.evaluate(inspect);await writeFile(join(output,'live.json'),JSON.stringify(diagnostic,null,2));}catch{}},3000);
+  await page.evaluate(async()=>{
+   const {Slop86Disk}=await import('/build/disk/web/client.js'),create=Slop86Disk.create;
+   Slop86Disk.create=async function(...args){
+    const client=await create.apply(this,args),execute=client.torrentHost.execute.bind(client.torrentHost);
+    client.torrentHost.execute=async(op,args,signal)=>{try{return await execute(op,args,signal);}catch(error){(window.transportErrors||=[]).push({op,hash:args?.infoHash,session:args?.session,code:error.code,message:error.message});throw error;}};
+    return client;
+   };
+  });
+  diagnosticTimer=setInterval(async()=>{try{diagnostic={stunRequests:ice.requests,stunAddress:ice.address,...await page.evaluate(inspect)};await writeFile(join(output,'live.json'),JSON.stringify(diagnostic,null,2));}catch{}},3000);
   const first=await page.evaluate(async({sources,name})=>{
     const {Slop86Disk}=await import('/build/disk/web/client.js');
     window.publisher=await Slop86Disk.create({onPublishing:v=>window.publishing=v});
@@ -135,7 +145,7 @@ try {
     const result={activeSeed:current.active,memory:next.machine.v86.cpu.mem8[0x70000],overlay:(await publisher.read(10000,1))[0],ram:next.config.memory_size};
     await next.machine.destroy();next.adapter.dispose();await machine.destroy();adapter.dispose();await publisher.close();return result;
   });assert.deepEqual(refresh,{activeSeed:true,memory:81,overlay:55,ram:32*1048576});phase='closed';await context.close();
-  const cold=await coldReader(browser,{site,gateway,tracker:tr}),reader=cold.page;
+  const cold=await coldReader(browser,{site,gateway,tracker:tr,iceServers}),reader=cold.page;
   reader.on('pageerror',e=>errors.push({message:String(e),phase:'cold-reader'}));
   const restored=await reader.evaluate(async({sources,name})=>{
     const {Slop86Disk}=await import('/build/disk/web/client.js');const {restoreMachineState}=await import('/src/browser/machine-state.js');const {createMachine,compatibility}=await import('/src/browser/machine-factory.js');
@@ -146,9 +156,9 @@ try {
     await restored.machine.destroy();restored.adapter.dispose();await client.close();return result;
   },{sources,name});assert.deepEqual(restored,{ram:32*1048576,memory:81,overlay:55});
   const transport=await cold.verify();
-  assert.deepEqual(errors,[]);report.push({browser:name,status:'PASS',automaticUpdate:name==='chromium',transport,base,full,replacement,withoutState,bare,finalReplica,rejects,restored,refresh});await writeFile(join(output,'progress.json'),JSON.stringify(report,null,2));
+  assert.deepEqual(errors,[]);if(name==='webkit')assert(ice.requests>0,'Real local STUN bindings were required');report.push({localStunRequests:ice.requests,browser:name,status:'PASS',automaticUpdate:name==='chromium',transport,base,full,replacement,withoutState,bare,finalReplica,rejects,restored,refresh});await writeFile(join(output,'progress.json'),JSON.stringify(report,null,2));
   clearInterval(diagnosticTimer);await cold.context.close();await browser.close();browser=null;console.log(name+': state/profile updates and independent restore PASS');
  }
  await writeFile(join(output,'report.json'),JSON.stringify({status:'PASS',report},null,2));
 } catch(error){await writeFile(join(output,'failure.json'),JSON.stringify({error:String(error),stack:error.stack,report,diagnostic,nativeExit:app?{code:app.child.exitCode,signal:app.child.signalCode}:null,app:app?await app.api().catch(()=>null):null,logs:app?.logs,announces:tr?.announces},null,2));throw error;}
-finally{clearInterval(diagnosticTimer);await browser?.close();await site?.close();await gateway?.stop();await app?.stop();await tr?.stop();await net?.stop();}
+finally{clearInterval(diagnosticTimer);await browser?.close();await site?.close();await gateway?.stop();await app?.stop();await tr?.stop();await net?.stop();await ice?.stop();}

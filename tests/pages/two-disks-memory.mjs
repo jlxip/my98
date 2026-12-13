@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
-import {readFile,writeFile,mkdir} from 'node:fs/promises';
+import {writeFile,mkdir} from 'node:fs/promises';
+import {build} from 'esbuild';
 import {chromium,webkit} from 'playwright';
 import {serveSite} from './server.mjs';
+// Bundle the store together with its FeedTorrent imports for the fixture URL.
+const {outputFiles:[{text:source}]}=await build({entryPoints:['src/disk/web/torrent-store.js'],bundle:true,format:'esm',write:false});
 const results=[];await mkdir('build/two-disks',{recursive:true});
 for(const [name,type] of Object.entries({chromium,webkit})){
  const server=await serveSite({headers:true}),browser=await type.launch();
  try{
-  const page=await browser.newPage();const source=await readFile('src/disk/web/torrent-store.js','utf8');await page.route('**/memory-store.js',route=>route.fulfill({body:source,contentType:'text/javascript'}));
+  const page=await browser.newPage();await page.route('**/memory-store.js',route=>route.fulfill({body:source,contentType:'text/javascript'}));
   await page.goto(server.url);await page.waitForFunction(()=>!document.body.inert);
   const result=await page.evaluate(async()=>{
    const {TorrentPieceStore,PIECE_LENGTH,openTorrentDatabase,clearTorrentCache}=await import('/memory-store.js');

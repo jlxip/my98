@@ -12,7 +12,7 @@ export async function publicationFixture() {
     return {key,a,b,ca,cb,wire,record,addState(bytes,withProfile=false){const state=torrent(Buffer.from(bytes),'state.my98state'),profile=torrent(Buffer.from('[]\n'),'profile.json'),c=catalog([['disk.torrent',b],['state.torrent',state],...(withProfile?[['profile.torrent',profile]]:[])]);entries.push(state,profile,c);return c;},close:()=>source.close()};
 }
 export async function installPublicationFixture(page,fixture,initial=fixture.ca) {
-    await page.route('**/src/disk/web/**',async route=>route.fulfill({body:await readFile(resolve('.'+new URL(route.request().url()).pathname)),contentType:'text/javascript'}));
+    await page.route(/\/(?:src\/disk\/web|vendor\/feedtorrent\/client)\/.*\.js$/,async route=>route.fulfill({body:await readFile(resolve('.'+new URL(route.request().url()).pathname)),contentType:'text/javascript'}));
     await page.evaluate(async({entries,initial})=>{
         const {DiskSession}=await import('/src/browser/disk-session.js'),open=DiskSession.prototype.openRemote;
         DiskSession.prototype.openRemote=function(...args){window.fixtureSession=this;return open.apply(this,args);};

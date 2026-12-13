@@ -8,7 +8,7 @@ const server=await serveSite({headers:true});
 try{for(const [name,engine] of Object.entries({chromium,firefox,webkit})){
  const browser=await engine.launch(browserOptions(name));
  try{
-  const page=await browser.newPage();await page.route('**/src/disk/web/**',async route=>{await route.fulfill({body:await readFile(resolve('.'+new URL(route.request().url()).pathname)),contentType:'text/javascript'});});
+  const page=await browser.newPage();await page.route(/\/(?:src\/disk\/web|vendor\/feedtorrent\/client)\/.*\.js$/,async route=>{await route.fulfill({body:await readFile(resolve('.'+new URL(route.request().url()).pathname)),contentType:'text/javascript'});});
   await page.goto(server.url);await page.waitForFunction(()=>!document.body.inert);
   const checks=await page.evaluate(async()=>{
    const {PublicationJob,reservePublication}=await import('/src/disk/web/publication-publisher.js');

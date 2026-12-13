@@ -17,9 +17,28 @@ try {for(const [name,engine] of Object.entries({chromium,firefox,webkit}).filter
             const errors=[];page.on('pageerror',error=>errors.push(String(error)));
             await page.context().routeWebSocket('**/*',socket=>socket.close());
             await page.addInitScript(quietAudio);
+            await page.addInitScript(()=>{
+                window.tooltipTrace=[];
+                const record=event=>{
+                    const anchor=document.querySelector('#insert-fda-anchor'),tip=document.querySelector('#insert-fda-tooltip');
+                    tooltipTrace.push({time:performance.now(),type:event.type,target:event.target?.id,
+                        y:scrollY,width:innerWidth,top:anchor?.getBoundingClientRect().top,
+                        tip:tip?.getAttribute('aria-hidden'),relay:document.querySelector('#relay-status')?.textContent});
+                    if(tooltipTrace.length>40)tooltipTrace.shift();
+                };
+                for(const type of ['scroll','resize','blur','focusin','focusout'])window.addEventListener(type,record,true);
+                for(const type of ['pointerenter','pointerleave'])document.addEventListener(type,event=>{
+                    if(event.target.id==='insert-fda-anchor'||event.target.id==='insert-fda-tooltip')record(event);
+                },true);
+            });
             await page.addInitScript(()=>{Element.prototype.requestFullscreen=undefined;Element.prototype.webkitRequestFullscreen=undefined;});
             await page.goto(server.url);await page.waitForFunction(()=>!document.body.inert);
             await page.evaluate(async()=>{
+                // Relay retries change the page height and can scroll the control
+                // out from under a stationary pointer. This suite tests help;
+                // keep its offline layout fixed instead of using a live relay.
+                const {RelayNetworkAdapter}=await import('/src/browser/relay-network.js');
+                RelayNetworkAdapter.prototype.connect=function(){this.state('offline');};
                 const {V86}=await import('/build/libv86.mjs'),run=V86.prototype.run;
                 V86.prototype.run=function(...args){
                     if(!window.vm){
@@ -195,6 +214,7 @@ try {for(const [name,engine] of Object.entries({chromium,firefox,webkit}).filter
         } finally {await context.close();}
     } catch(error) {
         for(const context of browser.contexts())for(const page of context.pages()) {
+            console.error(name+' tooltip events',JSON.stringify(await page.evaluate(()=>window.tooltipTrace).catch(String)));
             console.error(name+' tooltip diagnostic',await page.evaluate(()=>({active:document.activeElement?.id,focusVisible:document.activeElement?.matches(':focus-visible'),tips:[...document.querySelectorAll('[role=tooltip][aria-hidden=false]')].map(e=>e.id),clicks:window.actionClicks,boots:window.boots,status:document.querySelector('#session-status')?.textContent})).catch(String));
             await page.screenshot({path:output+'/'+name+'-failure.png',fullPage:true}).catch(()=>{});
         }

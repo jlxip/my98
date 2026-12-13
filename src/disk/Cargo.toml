@@ -9,6 +9,7 @@ license = "GPL-3.0-only"
 crate-type = ["cdylib", "rlib"]
 [dependencies]
 feedtorrent-bep = { path = "../../vendor/feedtorrent/bep" }
+feedtorrent-client = { path = "../../vendor/feedtorrent/client/wasm" }
 bendy = "=0.6.1"
 sha1 = "=0.11.0"
 async-trait = "0.1"

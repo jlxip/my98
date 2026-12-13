@@ -2,13 +2,13 @@
 import assert from 'node:assert/strict';
 import {quietAudio} from './pages/server.mjs';
 
-export async function coldReader(browser,{site,gateway,tracker}) {
+export async function coldReader(browser,{site,gateway,tracker,iceServers=[]}) {
     const context=await browser.newContext({ignoreHTTPSErrors:true});
     await context.addInitScript(quietAudio);
-    await context.addInitScript(()=>{
+    await context.addInitScript(iceServers=>{
         const Original=RTCPeerConnection;
-        globalThis.RTCPeerConnection=new Proxy(Original,{construct(T,args,N){args[0]={...args[0],iceServers:[]};return Reflect.construct(T,args,N);}});
-    });
+        globalThis.RTCPeerConnection=new Proxy(Original,{construct(T,args,N){args[0]={...args[0],iceServers};return Reflect.construct(T,args,N);}});
+    },iceServers);
     let requests=0;const legacy=[];
     context.on('request',request=>{if(/\/v2\/|\/content\//.test(request.url()))legacy.push(request.url());});
     await context.route(gateway.url+'/dht/mutable/**',route=>{

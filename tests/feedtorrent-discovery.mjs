@@ -47,7 +47,7 @@ try{for(const [name,type]of Object.entries({chromium,firefox,webkit})){
    }
    destroy(callback){this.destroyed=true;if(last&&!last.destroyed)last.destroy({},callback);else callback?.();}
   }
-  const transport=()=>{const t=new WindowTorrents({sources:{gateways:[],trackers:['wss://fixture.test']},clientFactory:async()=>Client,store:Store});t.rescanCachedPieces=()=>{};return t;};
+  const transport=()=>{const t=new WindowTorrents({storage:{metadata:async()=>undefined},sources:{gateways:[],trackers:['wss://fixture.test']},clientFactory:async()=>Client,store:Store});t.rescanCachedPieces=()=>{};return t;};
   let t=transport();await t.open({infoHash:cat.hash,kind:'catalog'});check(adds===1&&stores===1&&reads===1,'Discovery was not adopted or store gate failed');await t.close();
   stores=reads=adds=0;t=transport();
   try{await t.open({infoHash:'00'.repeat(20),kind:'catalog'});throw Error('Bad hash adopted');}catch(e){check(e.code==='INVALID_PUBLICATION','Wrong metadata rejection');}

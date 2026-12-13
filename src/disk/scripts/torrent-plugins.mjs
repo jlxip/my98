@@ -4,7 +4,7 @@ import {resolve,dirname} from "node:path";
 
 /** These are reviewed source forks, never text patches to installed dependencies. */
 export async function torrentPlugins(root) {
-    const vendor=resolve(root,"vendor/webrtc-ice");
+    const vendor=resolve(root,"vendor/feedtorrent/browser/vendor");
     const manifest=JSON.parse(await readFile(resolve(vendor,"source.json"),"utf8"));
     const sources=new Map();
     for(const entry of manifest.sources) {

@@ -1,19 +1,17 @@
 use super::*;
-use bendy::value::Value as BValue;
 use feedtorrent_bep::{
-    bep44::{signing_bytes, BencodedValue, MutableKey},
+    bep44::{signing_bytes, BencodedValue},
     bep46,
-    bep49::{BuildEntry, FeedBuilder},
 };
 use sha1::{Digest, Sha1};
-use std::{borrow::Cow, collections::BTreeMap, io::Cursor};
 
 pub(crate) const PUBLICATION_SALT: &[u8] = b"my98/publication/v1";
 fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
-fn key(bytes: &[u8]) -> Result<MutableKey> {
-    MutableKey::new(
+#[cfg(test)]
+fn key(bytes: &[u8]) -> Result<feedtorrent_bep::bep44::MutableKey> {
+    feedtorrent_bep::bep44::MutableKey::new(
         bytes
             .try_into()
             .map_err(|_| operation("Invalid publication key".into()))?,
@@ -21,17 +19,15 @@ fn key(bytes: &[u8]) -> Result<MutableKey> {
     )
     .map_err(|e| operation(e.to_string()))
 }
-pub(crate) fn trackers(value: &str) -> Result<BValue<'static>> {
+fn protocol(value: serde_json::Value) -> Result<serde_json::Value> {
+    feedtorrent_client::dispatch(value).map_err(|e| operation(e.to_string()))
+}
+fn tracker_values(value: &str) -> Result<Vec<String>> {
     let values: Vec<String> = serde_json::from_str(value).map_err(|e| operation(e.to_string()))?;
     if values.is_empty() || values.len() > 16 {
         return Err(operation("Configure WebRTC trackers".into()));
     }
-    Ok(BValue::List(
-        values
-            .iter()
-            .map(|s| BValue::List(vec![BValue::Bytes(Cow::Owned(s.as_bytes().to_vec()))]))
-            .collect(),
-    ))
+    Ok(values)
 }
 pub(crate) fn piece_hash(bytes: &[u8]) -> Result<Vec<u8>> {
     if bytes.is_empty() || bytes.len() > 262144 {
@@ -77,33 +73,12 @@ pub(crate) fn component_metadata(
             "Publication exceeds supported metadata size".into(),
         ));
     }
-    let blob = |b: Vec<u8>| BValue::Bytes(Cow::Owned(b));
-    let mut info = BTreeMap::new();
-    info.insert(
-        Cow::Borrowed(b"name".as_slice()),
-        blob(name.as_bytes().to_vec()),
-    );
-    info.insert(
-        Cow::Borrowed(b"length".as_slice()),
-        BValue::Integer(size as i64),
-    );
-    info.insert(
-        Cow::Borrowed(b"piece length".as_slice()),
-        BValue::Integer(262144),
-    );
-    info.insert(Cow::Borrowed(b"pieces".as_slice()), blob(hashes.to_vec()));
-    let mut outer = BTreeMap::new();
-    outer.insert(Cow::Borrowed(b"info".as_slice()), BValue::Dict(info));
-    outer.insert(
-        Cow::Borrowed(b"announce-list".as_slice()),
-        trackers(tracker_json)?,
-    );
-    let mut encoder = bendy::encoding::Encoder::new().with_max_depth(64);
-    encoder
-        .emit(BValue::Dict(outer))
-        .map_err(|e| operation(e.to_string()))?;
-    encoder.get_output().map_err(|e| operation(e.to_string()))
+    let result = protocol(
+        serde_json::json!({"op":"file","name":name,"size":size,"hashes":hashes,"pieceLength":262144,"trackers":tracker_values(tracker_json)?}),
+    )?;
+    serde_json::from_value(result["metadata"].clone()).map_err(|e| operation(e.to_string()))
 }
+
 pub(crate) fn catalog_metadata(entries: &str, public: &[u8], tracker_json: &str) -> Result<String> {
     #[derive(serde::Deserialize)]
     struct Component {
@@ -116,11 +91,7 @@ pub(crate) fn catalog_metadata(entries: &str, public: &[u8], tracker_json: &str)
     if entries.is_empty() || entries.len() > 4 || !entries.iter().any(|e| e.kind == "disk") {
         return Err(operation("Catalog requires a disk".into()));
     }
-    let mut builder = FeedBuilder::new("my98");
-    builder.fields.source = Some(key(public)?);
-    builder
-        .outer
-        .insert(Cow::Borrowed(b"announce-list"), trackers(tracker_json)?);
+    let mut rows = Vec::new();
     for entry in &entries {
         if !["disk", "disk2", "state", "profile"].contains(&entry.kind.as_str())
             || !kinds.insert(&entry.kind)
@@ -129,26 +100,14 @@ pub(crate) fn catalog_metadata(entries: &str, public: &[u8], tracker_json: &str)
         {
             return Err(operation("Invalid catalog component".into()));
         }
-        builder.entries.push(BuildEntry::file(
-            vec![format!("{}.torrent", entry.kind)],
-            entry.metadata.len() as u64,
-        ));
+        rows.push(serde_json::json!({"path":[format!("{}.torrent",entry.kind)],"metadata":entry.metadata}));
     }
-    let built = builder
-        .build(|i| Ok(Cursor::new(&entries[i].metadata)))
-        .map_err(|e| operation(e.to_string()))?;
-    let mut payload = Vec::new();
-    let mut index = 0;
-    for entry in built.feed.entries() {
-        if entry.kind() == feedtorrent_bep::bep49::EntryKind::Padding {
-            payload.resize(payload.len() + entry.length() as usize, 0);
-        } else {
-            payload.extend_from_slice(&entries[index].metadata);
-            index += 1;
-        }
-    }
-    serde_json::to_string(&serde_json::json!({"catalogMetadata":built.metainfo,"catalogPayload":payload,"infoHash":hex(&built.feed.infohash())})).map_err(|e|operation(e.to_string()))
+    let result = protocol(
+        serde_json::json!({"op":"catalog","name":"my98","identity":{"key":hex(public),"salt":hex(PUBLICATION_SALT)},"entries":rows,"trackers":tracker_values(tracker_json)?}),
+    )?;
+    serde_json::to_string(&serde_json::json!({"catalogMetadata":result["metadata"],"catalogPayload":result["payload"],"infoHash":result["infoHash"]})).map_err(|e| operation(e.to_string()))
 }
+
 impl Engine {
     pub(crate) fn snapshot(&self, original: bool) -> Result<Self> {
         let image = self
@@ -324,17 +283,33 @@ mod tests {
             let metadata = component_metadata(100, &hashes, kind, trackers).unwrap();
             components.push(serde_json::json!({"kind":kind,"metadata":metadata}));
         }
-        let result: serde_json::Value = serde_json::from_str(&catalog_metadata(
-            &serde_json::to_string(&components).unwrap(), &public, trackers,
-        ).unwrap()).unwrap();
+        let result: serde_json::Value = serde_json::from_str(
+            &catalog_metadata(
+                &serde_json::to_string(&components).unwrap(),
+                &public,
+                trackers,
+            )
+            .unwrap(),
+        )
+        .unwrap();
         let metadata: Vec<u8> = serde_json::from_value(result["catalogMetadata"].clone()).unwrap();
         let feed = feedtorrent_bep::bep49::Feed::from_metainfo(&metadata).unwrap();
         assert_eq!(feed.items().count(), 4);
         assert!(feed.items().any(|item| item.path() == ["disk2.torrent"]));
         components.push(components[1].clone());
-        assert!(catalog_metadata(&serde_json::to_string(&components).unwrap(), &public, trackers).is_err());
+        assert!(catalog_metadata(
+            &serde_json::to_string(&components).unwrap(),
+            &public,
+            trackers
+        )
+        .is_err());
         components.retain(|entry| entry["kind"] != "disk");
-        assert!(catalog_metadata(&serde_json::to_string(&components).unwrap(), &public, trackers).is_err());
+        assert!(catalog_metadata(
+            &serde_json::to_string(&components).unwrap(),
+            &public,
+            trackers
+        )
+        .is_err());
     }
     #[test]
     fn signed_sequence_is_exact_and_fresh_identity_has_no_disk() {

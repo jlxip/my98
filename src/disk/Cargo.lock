@@ -13,6 +13,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "anyhow"
+version = "1.0.104"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
+
+[[package]]
 name = "argon2"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -317,13 +323,24 @@ dependencies = [
 
 [[package]]
 name = "feedtorrent-bep"
-version = "0.0.8-alpha"
+version = "0.0.10-alpha"
 dependencies = [
  "bendy",
  "ed25519-dalek 3.0.0",
  "hmac 0.13.0",
  "sha1",
  "zeroize",
+]
+
+[[package]]
+name = "feedtorrent-client"
+version = "0.0.10-alpha"
+dependencies = [
+ "anyhow",
+ "bendy",
+ "ed25519-dalek 3.0.0",
+ "feedtorrent-bep",
+ "serde_json",
 ]
 
 [[package]]
@@ -751,6 +768,7 @@ dependencies = [
  "async-trait",
  "bendy",
  "feedtorrent-bep",
+ "feedtorrent-client",
  "futures",
  "hex",
  "js-sys",
